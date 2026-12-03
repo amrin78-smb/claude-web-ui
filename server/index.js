@@ -262,6 +262,11 @@ wss.on('connection', (ws) => {
   const onAttention = ({ id, title, kind, text }) => send({ type: 'attention', id, title, kind, text });
   // A restore replaces the whole session list; push the new one to every tab.
   const onReloaded = ({ sessions: list }) => send({ type: 'sessions', sessions: list });
+  // Chat view (chat.js): new or changed items, and the reply as it streams.
+  const onChat = ({ id, reset, items, removed }) => send({ type: 'chat', id, reset, items, removed });
+  const onChatPartial = ({ id, text }) => send({ type: 'chatpartial', id, text });
+  sessions.on('chat', onChat);
+  sessions.on('chatpartial', onChatPartial);
   sessions.on('data', onData);
   sessions.on('session', onSession);
   sessions.on('closed', onClosed);
@@ -306,6 +311,18 @@ wss.on('connection', (ws) => {
 
       case 'input':
         sessions.input(msg.id, msg.data);
+        break;
+
+      case 'chat': {
+        // The whole conversation so far, for a page opening the chat view.
+        const snap = sessions.chatSnapshot(msg.id);
+        if (snap) send({ type: 'chat', id: msg.id, reset: true, items: snap.items, removed: [], partial: snap.partial, available: snap.available });
+        break;
+      }
+
+      case 'chatsend':
+        // A message from the chat box, typed into the real prompt.
+        sessions.sendPrompt(msg.id, String(msg.text || ''));
         break;
 
       case 'resize':
@@ -630,6 +647,8 @@ wss.on('connection', (ws) => {
     sessions.off('idle', onIdle);
     sessions.off('attention', onAttention);
     sessions.off('reloaded', onReloaded);
+    sessions.off('chat', onChat);
+    sessions.off('chatpartial', onChatPartial);
   });
 });
 

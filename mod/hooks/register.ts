@@ -26,6 +26,26 @@ async function post($: EngineInterface, type: string, data: Record<string, unkno
   }
 }
 
+// Fire-and-forget: for posts made while the model streams, where waiting on
+// the server would hold up the stream itself.
+function send($: EngineInterface, type: string, data: Record<string, unknown>) {
+  post($, type, data).catch(() => {})
+}
+
+// One line saying what a permission dialog is about to allow.
+function describe(input: unknown): string {
+  if (!input || typeof input !== 'object') return ''
+  const o = input as Record<string, unknown>
+  for (const k of ['command', 'file_path', 'path', 'url', 'pattern', 'query', 'description']) {
+    if (typeof o[k] === 'string' && o[k]) return String(o[k]).slice(0, 1200)
+  }
+  try {
+    return JSON.stringify(o).slice(0, 1200)
+  } catch {
+    return ''
+  }
+}
+
 type Found = { mediaType: string; data: string }
 
 // Image blocks anywhere in a tool's result. Two shapes seen in practice: the
@@ -67,6 +87,56 @@ export const register: Register = on => {
     return r
   })
 
+  // Which transcript file this conversation is written to, so the Web UI's
+  // chat view can read it. Fires again on /clear, resume and compaction.
+  on('classic.SessionStart', async ($, e, next) => {
+    if (e.agent_id === undefined && typeof e.transcript_path === 'string') {
+      await post($, 'transcript', { path: e.transcript_path, source: e.source })
+    }
+    return next(e)
+  })
+
+  // Claude's reply as it streams, for the chat view: the text so far, posted
+  // at most every 200 ms and never awaited, so the stream never waits on us.
+  // Main loop only; a subagent's text is not part of the conversation shown.
+  on('turn.step', async function* ($, e, next) {
+    const stream = next(e)
+    if (e.agentId !== undefined) return yield* stream
+    let text = ''
+    let last = 0
+    let dirty = false
+    for await (const chunk of stream) {
+      if (chunk.kind === 'text') {
+        text += chunk.text
+        dirty = true
+        const now = await $.clock.now()
+        if (now - last > 200) {
+          last = now
+          dirty = false
+          send($, 'partial', { text, seq: now })
+        }
+      }
+      yield chunk
+    }
+    // seq orders posts that may land out of order: the server drops any
+    // partial older than the "done" it already has.
+    const end = await $.clock.now()
+    if (dirty && text) send($, 'partial', { text, seq: end })
+    send($, 'partial', { done: true, seq: end + 1 })
+    return await stream.result
+  })
+
+  // A permission dialog is about to be shown. The answer arrives as the tool's
+  // result (or refusal) in the transcript, which is what clears it.
+  on('classic.PermissionRequest', async ($, e, next) => {
+    // The question and plan dialogs come through here too; their own hooks
+    // below report them, with the questions and the plan.
+    if (e.agent_id === undefined && e.tool_name !== 'AskUserQuestion' && e.tool_name !== 'ExitPlanMode') {
+      await post($, 'ask', { kind: 'permission', text: `Allow ${e.tool_name}?`, tool: e.tool_name, detail: describe(e.tool_input) })
+    }
+    return next(e)
+  })
+
   // Main loop only: a subagent's turns run inside the main turn, and their
   // completion is not the session going idle.
   on('turn.start', async ($, e, next) => {
@@ -94,7 +164,7 @@ export const register: Register = on => {
   // call resolves once they answer, so the pair brackets the wait exactly.
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
     const first = Array.isArray(e.questions) ? e.questions[0] : undefined
-    await post($, 'ask', { kind: 'question', text: String(first?.question ?? '').slice(0, 300) })
+    await post($, 'ask', { kind: 'question', text: String(first?.question ?? '').slice(0, 300), questions: e.questions })
     try {
       return await next(e)
     } finally {
@@ -103,7 +173,8 @@ export const register: Register = on => {
   }).catch(($, e, next) => (next.called ? undefined : next(e)))
 
   on('tool.call', { tool: 'ExitPlanMode' }, async ($, e, next) => {
-    await post($, 'ask', { kind: 'plan', text: 'Plan ready for review' })
+    const plan = (e as Record<string, unknown>).plan
+    await post($, 'ask', { kind: 'plan', text: 'Plan ready for review', plan: typeof plan === 'string' ? plan : undefined })
     try {
       return await next(e)
     } finally {

@@ -1,6 +1,7 @@
 import { writable, derived, get } from 'svelte/store';
 import { sessions, activeId } from './sessions';
 import { showDiff } from './ui';
+import { viewMode, peekTerminal } from './chat';
 
 // Pictures a session's tools handed Claude (screenshots of the app or game it
 // is testing, images it Read). The browser terminal can't draw them, so the
@@ -56,6 +57,8 @@ sessions.subscribe((list) => {
     seen.set(s.id, last);
     if (before === undefined || !last || last === before) continue;
     if (s.id !== active || get(showImages)) continue;
+    // The chat view shows pictures where they happened.
+    if (get(viewMode) === 'chat' && !get(peekTerminal)) continue;
     peek.set({ sessionId: s.id, image: imgs[imgs.length - 1] });
     clearTimeout(peekTimer);
     peekTimer = setTimeout(() => peek.set(null), 15000);

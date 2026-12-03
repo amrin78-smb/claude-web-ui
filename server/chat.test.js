@@ -1,0 +1,179 @@
+// describe/it/expect come from Vitest's `globals: true` (see vitest.config.ts).
+// Rows below are trimmed copies of real transcript rows (Claude Code 2.1.33x).
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { ChatModel, ChatLog, validTranscriptPath, formatDuration } = require('./chat');
+
+const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+
+const user = (uuid, content, extra = {}) => ({ type: 'user', uuid, timestamp: '2026-12-03T10:00:00Z', message: { role: 'user', content }, ...extra });
+const assistant = (uuid, content) => ({ type: 'assistant', uuid, timestamp: '2026-12-03T10:00:01Z', message: { role: 'assistant', content } });
+
+function model() {
+  const stored = [];
+  const m = new ChatModel((img, tool) => { stored.push({ img, tool }); return `img${stored.length}`; });
+  return { m, stored };
+}
+
+describe('ChatModel', () => {
+  it('turns a prompt, a tool call, its result and the reply into items', () => {
+    const { m } = model();
+    m.apply(user('u1', 'fix the build'));
+    m.apply(assistant('a1', [{ type: 'thinking', thinking: 'hmm' }]));
+    m.apply(assistant('a2', [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'npm test' } }]));
+    expect(m.flush().items.map(i => [i.kind, i.status])).toEqual([['user', undefined], ['tool', 'running']]);
+
+    m.apply(user('u2', [{ type: 'tool_result', tool_use_id: 'toolu_1', content: '12 passed', is_error: false }]));
+    m.apply(assistant('a3', [{ type: 'text', text: 'All **12** pass.' }]));
+    const { items } = m.flush();
+    expect(items[0]).toMatchObject({ id: 'toolu_1', kind: 'tool', name: 'Bash', status: 'ok', output: '12 passed', input: { command: 'npm test' } });
+    expect(items[1]).toMatchObject({ kind: 'assistant', text: 'All **12** pass.' });
+    expect(m.items.map(i => i.kind)).toEqual(['user', 'tool', 'assistant']);
+  });
+
+  it('keeps an edit\'s patch and marks failed tools', () => {
+    const { m } = model();
+    m.apply(assistant('a1', [{ type: 'tool_use', id: 't1', name: 'Edit', input: { file_path: '/p/a.js', old_string: 'x', new_string: 'y' } }]));
+    m.apply(user('u1', [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }], {
+      toolUseResult: { filePath: '/p/a.js', structuredPatch: [{ oldStart: 3, newStart: 3, lines: [' a', '-x', '+y'] }] },
+    }));
+    m.apply(assistant('a2', [{ type: 'tool_use', id: 't2', name: 'Bash', input: { command: 'false' } }]));
+    m.apply(user('u2', [{ type: 'tool_result', tool_use_id: 't2', content: 'Exit code 1', is_error: true }]));
+    expect(m.byId.get('t1').patch).toEqual([{ oldStart: 3, newStart: 3, lines: [' a', '-x', '+y'] }]);
+    expect(m.byId.get('t2').status).toBe('error');
+  });
+
+  it('stores pictures from tool results and pasted prompts, by type or by their bytes', () => {
+    const { m, stored } = model();
+    m.apply(assistant('a1', [{ type: 'tool_use', id: 't1', name: 'mcp__playwright__browser_take_screenshot', input: {} }]));
+    m.apply(user('u1', [{ type: 'tool_result', tool_use_id: 't1', content: [
+      { type: 'text', text: 'Took a screenshot' },
+      // No media_type in the transcript copy: recognised from the PNG signature.
+      { type: 'image', source: { type: 'base64', data: PNG.toString('base64') } },
+    ] }]));
+    m.apply(user('u2', [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: PNG.toString('base64') } }, { type: 'text', text: 'what is this?' }]));
+    // SVG is never accepted: a browser would run script in it.
+    m.apply(user('u3', [{ type: 'image', source: { type: 'base64', media_type: 'image/svg+xml', data: Buffer.from('<svg/>').toString('base64') } }, { type: 'text', text: 'and this' }]));
+    expect(stored.map(s => [s.tool, s.img.mediaType])).toEqual([['mcp__playwright__browser_take_screenshot', 'image/png'], ['paste', 'image/png']]);
+    expect(m.byId.get('t1')).toMatchObject({ images: ['img1'], output: 'Took a screenshot' });
+    expect(m.byId.get('u2')).toMatchObject({ text: 'what is this?', images: ['img2'] });
+    expect(m.byId.get('u3').images).toEqual([]);
+  });
+
+  it('hides meta rows and reminders, and shows commands, shell lines and notices for what they are', () => {
+    const { m } = model();
+    m.apply(user('m1', [{ type: 'text', text: '[Image: source: /tmp/x.png]' }], { isMeta: true }));
+    m.apply(user('r1', '<system-reminder>secret context</system-reminder>'));
+    m.apply(user('c1', '<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args>keep the plan</command-args>'));
+    m.apply(user('c2', '<local-command-stdout>Compacted.</local-command-stdout>'));
+    m.apply(user('b1', '<bash-input>git status</bash-input>'));
+    m.apply(user('b2', '<bash-stdout>clean</bash-stdout><bash-stderr></bash-stderr>'));
+    m.apply({ type: 'system', subtype: 'compact_boundary', uuid: 's1', timestamp: '2026-12-03T10:00:00Z' });
+    m.apply(user('cs', 'This session is being continued…', { isCompactSummary: true }));
+    m.apply({ type: 'system', subtype: 'turn_duration', durationMs: 125000, uuid: 's2' });
+    m.apply({ type: 'attachment', uuid: 'x1', attachment: { type: 'date' } });
+    m.apply({ ...assistant('side', [{ type: 'text', text: 'subagent' }]), isSidechain: true });
+    expect(m.items.map(i => [i.kind, i.text, i.output])).toEqual([
+      ['command', '/compact keep the plan', 'Compacted.'],
+      ['command', '! git status', 'clean'],
+      ['notice', 'Conversation compacted', undefined],
+      ['notice', 'Earlier conversation summarized', undefined],
+      ['notice', 'Worked for 2m 5s', undefined],
+    ]);
+  });
+
+  it('shows a prompt typed mid-turn as queued until it reaches the model', () => {
+    const { m } = model();
+    m.apply({ type: 'queue-operation', operation: 'enqueue', timestamp: '2026-12-03T10:00:00Z', content: 'also run lint' });
+    expect(m.flush().items).toMatchObject([{ kind: 'queued', text: 'also run lint' }]);
+    m.apply({ type: 'queue-operation', operation: 'dequeue', timestamp: '2026-12-03T10:00:05Z' });
+    m.apply(user('u1', 'also run lint'));
+    const delta = m.flush();
+    expect(m.items.map(i => i.kind)).toEqual(['user']);
+    expect(delta.removed).toHaveLength(1);
+
+    m.apply({ type: 'queue-operation', operation: 'enqueue', timestamp: '2026-12-03T10:01:00Z', content: 'never mind' });
+    m.apply({ type: 'queue-operation', operation: 'remove', timestamp: '2026-12-03T10:01:02Z', content: 'never mind' });
+    expect(m.items.map(i => i.kind)).toEqual(['user']);
+  });
+
+  it('clips long tool output, keeping the end where errors are', () => {
+    const { m } = model();
+    m.apply(assistant('a1', [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'build' } }]));
+    m.apply(user('u1', [{ type: 'tool_result', tool_use_id: 't1', content: 'x'.repeat(10000) + 'FINAL ERROR' }]));
+    const out = m.byId.get('t1').output;
+    expect(out.length).toBeLessThan(2600);
+    expect(out.endsWith('FINAL ERROR')).toBe(true);
+  });
+
+  it('keeps only the newest items', () => {
+    const { m } = model();
+    for (let i = 0; i < 350; i++) m.apply(user('u' + i, 'message ' + i));
+    m.flush();
+    expect(m.items).toHaveLength(300);
+    expect(m.items[0].text).toBe('message 50');
+  });
+});
+
+describe('ChatLog', () => {
+  let dir, file;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatlog-'));
+    file = path.join(dir, 'conv.jsonl');
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const line = (row) => JSON.stringify(row) + '\n';
+
+  it('waits for the file, loads it, then reads only complete new lines', () => {
+    const log = new ChatLog(file, () => null);
+    expect(log.poll()).toBeNull();
+
+    fs.writeFileSync(file, line(user('u1', 'hello')));
+    const first = log.poll();
+    expect(first.reset).toBe(true);
+    expect(first.items.map(i => i.text)).toEqual(['hello']);
+    expect(log.poll()).toBeNull();
+
+    // Half a row: the CLI is mid-write. Nothing until the newline lands.
+    const row = line(assistant('a1', [{ type: 'text', text: 'hi there' }]));
+    fs.appendFileSync(file, row.slice(0, 20));
+    expect(log.poll()).toBeNull();
+    fs.appendFileSync(file, row.slice(20));
+    const next = log.poll();
+    expect(next.reset).toBe(false);
+    expect(next.items.map(i => i.text)).toEqual(['hi there']);
+    expect(log.snapshot().map(i => i.kind)).toEqual(['user', 'assistant']);
+  });
+
+  it('skips lines it cannot parse and starts over if the file shrinks', () => {
+    fs.writeFileSync(file, 'not json\n' + line(user('u1', 'one')));
+    const log = new ChatLog(file, () => null);
+    expect(log.poll().items.map(i => i.text)).toEqual(['one']);
+    fs.writeFileSync(file, line(user('u2', 'two')));
+    const again = log.poll();
+    expect(again.reset).toBe(true);
+    expect(again.items.map(i => i.text)).toEqual(['two']);
+  });
+});
+
+describe('validTranscriptPath', () => {
+  const roots = ['/home/me/.claude/projects'];
+  it('accepts only .jsonl files inside the CLI\'s projects folder', () => {
+    expect(validTranscriptPath('/home/me/.claude/projects/-p/abc.jsonl', roots)).toBe('/home/me/.claude/projects/-p/abc.jsonl');
+    expect(validTranscriptPath('/home/me/.claude/projects/../.ssh/id.jsonl', roots)).toBeNull();
+    expect(validTranscriptPath('/etc/passwd', roots)).toBeNull();
+    expect(validTranscriptPath('/home/me/.claude/projects/-p/abc.json', roots)).toBeNull();
+    expect(validTranscriptPath('relative/abc.jsonl', roots)).toBeNull();
+    expect(validTranscriptPath(42, roots)).toBeNull();
+  });
+});
+
+describe('formatDuration', () => {
+  it('reads like a person would say it', () => {
+    expect(formatDuration(4200)).toBe('4s');
+    expect(formatDuration(125000)).toBe('2m 5s');
+    expect(formatDuration(3 * 3600000 + 60000)).toBe('3h 1m');
+  });
+});

@@ -179,6 +179,50 @@ is for whoever (human or Claude) is editing the code.
     server tests or "resume" finds nothing. The CLI writes `types/` and
     `tsconfig.json` into the mod folder when it loads it (gitignored, and
     filtered out by `package.js`); from a read-only `/opt` it just doesn't.
+  - `chat.js` — the **chat view** (`ChatView.svelte`): a session as messages
+    instead of terminal cells. The source is the CLI's own JSONL transcript,
+    not the mod: the mod only says *which file* (`classic.SessionStart` carries
+    `transcript_path`; it fires again on /clear, resume and compaction), and a
+    `ChatLog` tails it (`sessionManager` polls live sessions every 400 ms, and
+    reads at once on `ask`, `turn.complete` and a finished stream). A file gives
+    history for free (a resumed or stopped session shows its conversation;
+    `transcript` is persisted in sessions.json), and keeps big tool results off
+    the bridge. Only complete lines are consumed, so a row mid-write waits. A
+    fresh load reads the last 8 MB; 300 items are kept; tool output and inputs
+    are clipped (it's a view, the transcript has the rest). The path is checked
+    to be a `.jsonl` inside `~/.claude/projects` or `$CLAUDE_CONFIG_DIR/projects`,
+    because Bash children inherit the bridge token. Row shapes worth knowing:
+    assistant rows hold one block each; tool results ride in *user* rows
+    (`tool_result` blocks, structured extras in `toolUseResult`, e.g. Edit's
+    `structuredPatch`); `isMeta`/`isSidechain` rows aren't conversation; slash
+    commands and `!` lines are tagged text (`<command-name>`, `<bash-input>`,
+    …); prompts typed mid-turn are `queue-operation` rows. Pictures in the
+    transcript go into the same per-session image store as the bridge's, which
+    dedupes by SHA-1, so one screenshot is one entry.
+
+    What a file can't give is text while it streams: the mod's `turn.step` hook
+    (a streaming hook: an async generator that re-yields every chunk) posts the
+    text so far as `partial` at most every 200 ms, fire-and-forget so the stream
+    never waits on us, with a `seq` (`await $.clock.now()`, which is async) so
+    late posts are dropped. The streamed text stays up until its row lands —
+    clearing it on "done" blanked the reply for up to a poll interval.
+
+    Everything the chat does goes through the real pty: `chatsend` types the
+    message as one bracketed paste (so newlines don't submit and a leading `?`
+    is text) then Enter 150 ms later; `/…` and `!…` single lines are typed
+    plainly so the CLI treats them as commands. Dialog answers are keys:
+    AskUserQuestion and permission dialogs take the option's number (verified
+    against a real CLI), Esc denies. Not every dialog takes numbers (the trust
+    dialog is arrow-driven), so plans and anything else get "Open terminal"
+    (`peekTerminal`), which returns to chat when `waiting` clears. Note
+    `classic.PermissionRequest` also fires for AskUserQuestion/ExitPlanMode
+    (they *are* permission dialogs), so the mod skips those there; and the app
+    launches every session with `--dangerously-skip-permissions`, so the
+    permission card only matters if that ever becomes optional. A permission
+    ask has no "answered" event: the next transcript row clears it.
+
+    The terminal stays mounted and laid out under the chat (`covered`), so the
+    pty keeps its real size; it just doesn't take focus.
   - `remoteAccess.js` — remote use through a Cloudflare Tunnel + Access. The
     server still only listens on 127.0.0.1, but a tunnelled request is a
     loopback connection too, so "connected to 127.0.0.1" stopped meaning "came

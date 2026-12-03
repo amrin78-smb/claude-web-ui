@@ -16,6 +16,8 @@
   import KeyBar from './components/KeyBar.svelte';
   import ImageViewer from './components/ImageViewer.svelte';
   import { showImages } from './stores/images';
+  import { viewMode, peekTerminal, toggleView } from './stores/chat';
+  import ChatView from './components/ChatView.svelte';
   import CommandPalette from './components/CommandPalette.svelte';
   import FolderPicker from './components/FolderPicker.svelte';
   import Settings from './components/Settings.svelte';
@@ -24,6 +26,17 @@
   import Icon from './components/Icon.svelte';
 
   let dragDepth = $state(0);
+
+  const activeSession = $derived($sessions.find((s) => s.id === $activeId));
+  const showChat = $derived($viewMode === 'chat' && !$peekTerminal);
+
+  // A look at the terminal to answer a dialog ends when the dialog does.
+  let lastActivity = '';
+  $effect(() => {
+    const a = activeSession?.activity ?? '';
+    if ($peekTerminal && lastActivity === 'waiting' && a !== 'waiting') peekTerminal.set(false);
+    lastActivity = a;
+  });
   const dragging = $derived(dragDepth > 0);
 
   // ---- global keyboard shortcuts ----
@@ -31,6 +44,9 @@
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'o') {
       e.preventDefault();
       showDashboard.update((v) => !v);
+    } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'e') {
+      e.preventDefault();
+      toggleView();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       showPalette.update((v) => !v);
@@ -137,8 +153,14 @@
           </div>
         {:else}
           {#each $sessions as session (session.id)}
-            <Terminal {session} active={session.id === $activeId} />
+            <Terminal {session} active={session.id === $activeId} covered={showChat} />
           {/each}
+          {#if showChat && activeSession}
+            <ChatView session={activeSession} />
+          {/if}
+          {#if $peekTerminal && $viewMode === 'chat'}
+            <button class="back-to-chat slide-up" onclick={() => peekTerminal.set(false)}><Icon name="message" size={14} /> Back to chat</button>
+          {/if}
         {/if}
         {#if $showDashboard}<Dashboard />{/if}
         <ImageViewer />
@@ -149,7 +171,7 @@
         <div class="diff-wrap"><ImagePanel /></div>
       {/if}
     </div>
-    <KeyBar />
+    {#if !showChat}<KeyBar />{/if}
   </main>
 </div>
 
@@ -187,6 +209,12 @@
     border-left: 1px solid var(--border);
   }
 
+  .back-to-chat {
+    position: absolute; top: 10px; right: 16px; z-index: 6;
+    display: inline-flex; align-items: center; gap: 6px;
+    background: var(--accent); border-color: var(--accent); color: #fff;
+    border-radius: 999px; padding: 7px 14px; box-shadow: var(--shadow);
+  }
   .empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
   .empty-card { text-align: center; color: var(--muted); }
   .empty-card h2 { color: var(--text); margin: 0 0 6px; }

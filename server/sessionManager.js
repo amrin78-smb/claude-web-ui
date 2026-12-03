@@ -13,6 +13,11 @@ const { EventEmitter } = require('events');
 const { spawnClaude, hasClaudeHistory } = require('./claude');
 const { readUsage } = require('./usage');
 const wakeLock = require('./wakeLock');
+const { ChatLog, validTranscriptPath } = require('./chat');
+
+// How often live sessions' transcripts are checked for new rows. Bridge
+// events (a turn ending, a stream finishing) also trigger a read at once.
+const CHAT_POLL_MS = 400;
 
 // Scrollback cap per session (~256 KB). On overflow we trim from the front so
 // the most recent output is always retained.
@@ -40,7 +45,7 @@ function oneLine(text) {
 // describes one Claude process, and the next one reports afresh (or never, on
 // a CLI without mods — which leaves the output timer in charge, as before).
 function blankBridge() {
-  return { bridged: false, activity: null, waiting: null, context: null, cost: null };
+  return { bridged: false, activity: null, waiting: null, context: null, cost: null, partial: '', _partialSeq: 0 };
 }
 
 // Pictures tool calls handed Claude (screenshots, mostly), newest last. Kept in
@@ -48,6 +53,10 @@ function blankBridge() {
 // through, and a restart shouldn't wipe the screenshot they were studying.
 const IMAGE_KEEP = 20;
 const IMAGE_BYTES_CAP = 40 * 1024 * 1024;
+
+function imageHash(bytes) {
+  return crypto.createHash('sha1').update(bytes).digest('hex');
+}
 
 function imageMeta(img) {
   return { id: img.id, ts: img.ts, tool: img.tool, mediaType: img.mediaType, size: img.bytes.length };
@@ -99,7 +108,103 @@ class SessionManager extends EventEmitter {
       bridged: !!s.bridged, activity: s.activity || null, waiting: s.waiting || null,
       context: s.context || null, cost: s.cost ?? null,
       images: (s.images || []).map(imageMeta),
+      chat: !!s.transcript,
     };
+  }
+
+  // Store a picture for a session, once: the bridge forwards a screenshot as
+  // the tool returns it, and the transcript records the same bytes a moment
+  // later. Returns the image id either way.
+  _addImage(s, img, tool) {
+    if (!s.images) s.images = [];
+    const hash = imageHash(img.bytes);
+    const known = s.images.find(i => i.hash === hash);
+    if (known) return known.id;
+    // Random, not a counter: the URL is cached as immutable, and a counter
+    // restarts with the server while the session id carries on.
+    const entry = { id: crypto.randomUUID(), hash, ts: Date.now(), tool: tool || '', mediaType: img.mediaType, bytes: img.bytes };
+    s.images.push(entry);
+    let total = s.images.reduce((n, i) => n + i.bytes.length, 0);
+    while (s.images.length > IMAGE_KEEP || (s.images.length > 1 && total > IMAGE_BYTES_CAP)) {
+      total -= s.images.shift().bytes.length;
+    }
+    s._imagesChanged = true;
+    return entry.id;
+  }
+
+  // ---- chat view (see chat.js) ----
+
+  // Point a session's chat at a transcript file. A new conversation (/clear,
+  // a resume that forks) gets a new file, and the chat starts over with it.
+  setTranscript(s, file) {
+    const valid = validTranscriptPath(file);
+    if (!valid) return false;
+    if (s.transcript === valid && s.chat) {
+      // Same conversation (a resume): keep the log, but this is a new
+      // process, so the poller may have stopped when the last one exited.
+      this._ensureChatTimer();
+      return true;
+    }
+    s.transcript = valid;
+    s.chat = new ChatLog(valid, (img, tool) => this._addImage(s, img, tool));
+    s.partial = '';
+    this._persist();
+    this._pollChat(s);
+    this._ensureChatTimer();
+    return true;
+  }
+
+  // Read whatever the CLI appended and tell the pages.
+  _pollChat(s) {
+    if (!s.chat) return;
+    let delta;
+    try { delta = s.chat.poll(); } catch { return; }
+    if (s._imagesChanged) { s._imagesChanged = false; this._emitSession(s); }
+    if (!delta) return;
+    if (delta.items.length && s.partial) {
+      // The streamed text has landed as a row: the stand-in goes.
+      if (delta.items.some(i => i.kind === 'assistant' || i.kind === 'tool')) {
+        s.partial = '';
+        this.emit('chatpartial', { id: s.id, text: '' });
+      }
+    }
+    // A permission dialog has no "answered" event of its own: the next row of
+    // the conversation (the tool's result, or a refusal) means it was answered.
+    if (s.waiting && s.waiting.kind === 'permission' && delta.items.length && !delta.reset) {
+      s.waiting = null;
+      s.activity = 'working';
+      this._setBusy(s, true);
+      this._emitSession(s);
+    }
+    this.emit('chat', { id: s.id, reset: delta.reset, items: delta.reset ? s.chat.snapshot() : delta.items, removed: delta.removed });
+  }
+
+  _ensureChatTimer() {
+    if (this._chatTimer) return;
+    this._chatTimer = setInterval(() => {
+      let any = false;
+      for (const s of this.sessions.values()) {
+        if (!s.chat || !s.pty || s.status === 'stopped') continue;
+        any = true;
+        this._pollChat(s);
+      }
+      if (!any) { clearInterval(this._chatTimer); this._chatTimer = null; }
+    }, CHAT_POLL_MS);
+    if (this._chatTimer.unref) this._chatTimer.unref();
+  }
+
+  // Everything a page needs to draw a session's chat from scratch. A stopped
+  // session still has its transcript, so its history shows too.
+  chatSnapshot(id) {
+    const s = this.sessions.get(id);
+    if (!s) return null;
+    if (!s.chat && s.transcript) {
+      s.chat = new ChatLog(s.transcript, (img, tool) => this._addImage(s, img, tool));
+    }
+    if (!s.chat) return { id, items: [], partial: '', available: false };
+    if (!s.chat.loaded) { try { s.chat.poll(); } catch {} }
+    if (s._imagesChanged) { s._imagesChanged = false; this._emitSession(s); }
+    return { id, items: s.chat.snapshot(), partial: s.partial || '', available: true };
   }
 
   // One stored picture's bytes, for GET /api/sessions/:id/images/:img.
@@ -150,7 +255,7 @@ class SessionManager extends EventEmitter {
   // Persist the current open-session list (metadata only) to disk.
   _persist() {
     try {
-      const data = [...this.sessions.values()].map(s => ({ id: s.id, cwd: s.cwd, title: s.title }));
+      const data = [...this.sessions.values()].map(s => ({ id: s.id, cwd: s.cwd, title: s.title, transcript: s.transcript || undefined }));
       fs.writeFileSync(SESSIONS_PATH, JSON.stringify(data, null, 2));
     } catch {}
   }
@@ -174,6 +279,7 @@ class SessionManager extends EventEmitter {
         buffer: '',
         pty: null,
         resumable: hasClaudeHistory(r.cwd),
+        transcript: validTranscriptPath(r.transcript) || undefined,
         busy: false,
         usage: null,
         preview: '',
@@ -243,14 +349,41 @@ class SessionManager extends EventEmitter {
         s.waiting = null;
         this._setBusy(s, true);
         break;
-      case 'ask':
+      case 'ask': {
+        // Read first: the rows up to the question are not its answer.
+        this._pollChat(s);
         s.activity = 'waiting';
-        s.waiting = { kind: ev.kind, text: ev.text };
+        const w = { kind: ev.kind, text: ev.text };
+        if (ev.questions) w.questions = ev.questions;
+        if (ev.plan) w.plan = ev.plan;
+        if (ev.tool) w.tool = ev.tool;
+        if (ev.detail) w.detail = ev.detail;
+        s.waiting = w;
         // Nothing runs while it waits, so don't hold the machine awake.
         this._setBusy(s, false);
         this.emit('attention', { id: s.id, title: s.title, kind: ev.kind, text: ev.text });
         break;
+      }
+      case 'transcript':
+        this.setTranscript(s, ev.path);
+        break;
+      case 'partial':
+        if (ev.done) {
+          // The finished message is (about to be) in the transcript.
+          this._pollChat(s);
+          // The streamed text stays up until its row arrives and replaces it
+          // (in _pollChat), or the turn ends: clearing it here would blank
+          // the reply for the moment before the CLI has written it.
+          s._partialSeq = Math.max(s._partialSeq || 0, ev.seq);
+        } else if (ev.seq >= (s._partialSeq || 0)) {
+          s._partialSeq = ev.seq;
+          s.partial = ev.text;
+          this.emit('chatpartial', { id: s.id, text: ev.text });
+        }
+        return true;
       case 'turn.complete': {
+        this._pollChat(s);
+        if (s.partial) { s.partial = ''; this.emit('chatpartial', { id: s.id, text: '' }); }
         s.activity = 'idle';
         s.waiting = null;
         this._setBusy(s, false);
@@ -264,17 +397,10 @@ class SessionManager extends EventEmitter {
         }
         break;
       }
-      case 'image': {
-        if (!s.images) s.images = [];
-        // Random, not a counter: the URL is cached as immutable, and a counter
-        // restarts with the server while the session id carries on.
-        s.images.push({ id: crypto.randomUUID(), ts: Date.now(), tool: ev.tool, mediaType: ev.mediaType, bytes: ev.bytes });
-        let total = s.images.reduce((n, i) => n + i.bytes.length, 0);
-        while (s.images.length > IMAGE_KEEP || (s.images.length > 1 && total > IMAGE_BYTES_CAP)) {
-          total -= s.images.shift().bytes.length;
-        }
+      case 'image':
+        this._addImage(s, { mediaType: ev.mediaType, bytes: ev.bytes }, ev.tool);
+        s._imagesChanged = false;
         break;
-      }
       case 'measure':
         if (ev.context && ev.context.window) s.context = ev.context;
         if (ev.cost != null) s.cost = ev.cost;
@@ -307,6 +433,7 @@ class SessionManager extends EventEmitter {
       // CRITICAL: a newer pty replaced this one (setcwd/restart) — ignore the
       // dead pty's exit so we don't clobber the live session.
       if (session.pty !== thisPty) return;
+      this._pollChat(session);
       const notice = `\r\n\x1b[33m[Claude exited (code ${exitCode}). Click "Restart Claude" to start again.]\x1b[0m\r\n`;
       this._emitData(session, notice);
       clearTimeout(session._idleTimer);
@@ -410,6 +537,21 @@ class SessionManager extends EventEmitter {
       if (String(data).includes('\r')) session._sawInput = true;
       try { session.pty.write(data); } catch {}
     }
+  }
+
+  // Type a prompt into the session as if at its keyboard, then submit. Text
+  // goes in as a bracketed paste, so newlines stay in the message instead of
+  // each one submitting, and a leading `?` or `#` is text rather than a key
+  // the prompt box acts on. Slash commands and `!` shell lines are typed, so
+  // the CLI treats them as the commands they are. Enter follows a beat later:
+  // straight after a paste the CLI may still be taking it in.
+  sendPrompt(id, text) {
+    const session = this.sessions.get(id);
+    if (!session || !session.pty || !text.trim()) return false;
+    const typed = /^[\/!]/.test(text) && !text.includes('\n');
+    this.input(id, typed ? text : '\x1b[200~' + text.replace(/\x1b/g, '') + '\x1b[201~');
+    setTimeout(() => this.input(id, '\r'), typed ? 60 : 150);
+    return true;
   }
 
   // Resize a session's pty.

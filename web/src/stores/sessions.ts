@@ -28,7 +28,17 @@ export type Session = {
   // absent, from an older server) until it reports, and on a CLI without mods.
   bridged?: boolean;
   activity?: 'working' | 'waiting' | 'idle' | null;
-  waiting?: { kind: 'question' | 'plan'; text: string } | null;
+  waiting?: {
+    kind: 'question' | 'plan' | 'permission';
+    text: string;
+    // AskUserQuestion's questions, the plan to review, the tool asking.
+    questions?: { question: string; header: string; multiSelect: boolean; options: { label: string; description: string }[] }[];
+    plan?: string;
+    tool?: string;
+    detail?: string;
+  } | null;
+  // The session has a transcript the chat view can show.
+  chat?: boolean;
   context?: { tokens?: number; window: number; percent?: number } | null;
   cost?: number | null;
   // Pictures the session's tools returned (bytes at /api/sessions/:id/images/:img).
@@ -48,6 +58,7 @@ export function activityOf(s: Session): 'stopped' | 'starting' | 'working' | 'wa
 export function activityLabel(s: Session): string {
   const a = activityOf(s);
   if (a === 'waiting') {
+    if (s.waiting?.kind === 'permission') return `Waiting for permission${s.waiting.tool ? ' to use ' + s.waiting.tool : ''}`;
     const what = s.waiting?.kind === 'plan' ? 'Waiting for you to review the plan' : 'Waiting for your answer';
     return s.waiting?.text && s.waiting.kind !== 'plan' ? `${what}: ${s.waiting.text}` : what;
   }

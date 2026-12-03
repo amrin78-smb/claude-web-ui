@@ -5,6 +5,7 @@
   import { showSettings, showDashboard, showDiff, openFolderPicker, toast } from '../stores/ui';
   import { showImages, toggleImages, activeImages } from '../stores/images';
   import { theme } from '../stores/theme';
+  import { viewMode, peekTerminal } from '../stores/chat';
   import { build } from '../stores/build';
   import StatusDot from './StatusDot.svelte';
   import Icon from './Icon.svelte';
@@ -113,6 +114,10 @@
   </div>
 
   <div class="right">
+    <div class="seg" role="group" aria-label="View">
+      <button class="ghost labeled" class:sel={$viewMode === 'chat' && !$peekTerminal} onclick={() => { peekTerminal.set(false); viewMode.set('chat'); }} title="Chat view (Ctrl+Shift+E toggles)"><Icon name="message" size={14} /> Chat</button>
+      <button class="ghost labeled" class:sel={$viewMode === 'terminal' || $peekTerminal} onclick={() => { peekTerminal.set(false); viewMode.set('terminal'); }} title="Terminal view (Ctrl+Shift+E toggles)"><Icon name="terminal" size={14} /> Terminal</button>
+    </div>
     <button class="ghost labeled" onclick={() => showDashboard.update((v) => !v)} title="Session overview (Ctrl+Shift+O)"><Icon name="grid" size={14} /> Overview</button>
     <button class="ghost labeled" onclick={() => showDiff.update((v) => !v)} title="Toggle changes panel"><Icon name="git-branch" size={14} /> Diff</button>
     <button class="ghost labeled" class:on={$showImages} onclick={toggleImages} title="Screenshots and images from this session's tools"><Icon name="image" size={14} /> Images{#if $activeImages.length}&nbsp;<span class="n">{$activeImages.length}</span>{/if}</button>
@@ -254,5 +259,11 @@
     border-radius: 5px;
   }
 
+  .seg {
+    display: inline-flex; flex: none; padding: 2px; gap: 2px; margin-right: 6px;
+    background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
+  }
+  .seg button { border: 0; border-radius: 6px; padding: 4px 9px; color: var(--muted); }
+  .seg button.sel { background: var(--panel); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, .18); }
   .hidden { display: none; }
 </style>

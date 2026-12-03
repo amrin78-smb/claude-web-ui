@@ -85,7 +85,7 @@ conn.on((m) => {
 // behind another window: the session makes no progress until someone looks.
 export function notifyAttention(opts: { id: string; title: string; kind: string; text: string; active: boolean }): void {
   if (opts.active) return;
-  const what = opts.kind === 'plan' ? 'has a plan for you to review' : 'has a question';
+  const what = opts.kind === 'plan' ? 'has a plan for you to review' : opts.kind === 'permission' ? 'needs your permission' : 'has a question';
 
   toast('❓ ' + opts.title + ' ' + what);
   pendingCount.update((n) => n + 1);

@@ -360,6 +360,89 @@ describe('SessionManager', () => {
       expect(sessions.list()[0].images).toHaveLength(1);
     });
 
+    it('stores a picture once when the bridge and the transcript both bring it', () => {
+      const { id } = bridged();
+      sessions.bridgeEvent(id, { type: 'image', tool: 'shot', mediaType: 'image/png', bytes: Buffer.from([7, 7]) });
+      const s = sessions.sessions.get(id);
+      const again = sessions._addImage(s, { mediaType: 'image/png', bytes: Buffer.from([7, 7]) }, 'shot');
+      expect(sessions.list()[0].images).toHaveLength(1);
+      expect(again).toBe(sessions.list()[0].images[0].id);
+    });
+
+    it('streams partial text in order and drops posts that arrive late', () => {
+      const { id } = bridged();
+      const seen = [];
+      sessions.on('chatpartial', (e) => seen.push(e.text));
+      sessions.bridgeEvent(id, { type: 'partial', text: 'Hel', seq: 10 });
+      sessions.bridgeEvent(id, { type: 'partial', text: 'Hello', seq: 20 });
+      sessions.bridgeEvent(id, { type: 'partial', text: 'He', seq: 15 });       // out of order
+      sessions.bridgeEvent(id, { type: 'partial', done: true, seq: 21 });
+      sessions.bridgeEvent(id, { type: 'partial', text: 'Hello', seq: 20 });    // after done
+      expect(seen).toEqual(['Hel', 'Hello']);
+      // Cleared when the turn ends (or its row lands).
+      sessions.bridgeEvent(id, { type: 'turn.complete', reason: 'answer', answer: 'Hello' });
+      expect(seen).toEqual(['Hel', 'Hello', '']);
+    });
+
+    it('types a chat message as one paste and then submits it; commands are typed', () => {
+      vi.useFakeTimers();
+      const { pty, id } = bridged();
+      sessions.sendPrompt(id, 'line one\nline two');
+      expect(pty.write).toHaveBeenLastCalledWith('\x1b[200~line one\nline two\x1b[201~');
+      vi.advanceTimersByTime(200);
+      expect(pty.write).toHaveBeenLastCalledWith('\r');
+      sessions.sendPrompt(id, '/compact');
+      expect(pty.write).toHaveBeenLastCalledWith('/compact');
+      expect(sessions.sendPrompt(id, '   ')).toBe(false);
+    });
+
+    describe('chat transcript', () => {
+      let dir, file, prevEnv;
+      beforeEach(() => {
+        fs.existsSync.mockRestore?.();
+        prevEnv = process.env.CLAUDE_CONFIG_DIR;
+        dir = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'cfg-'));
+        process.env.CLAUDE_CONFIG_DIR = dir;
+        require('fs').mkdirSync(require('path').join(dir, 'projects', '-p'), { recursive: true });
+        file = require('path').join(dir, 'projects', '-p', 'conv.jsonl');
+      });
+      afterEach(() => {
+        if (prevEnv === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = prevEnv;
+        require('fs').rmSync(dir, { recursive: true, force: true });
+      });
+      const row = (r) => JSON.stringify(r) + '\n';
+      // Not appendFileSync: it goes through the writeFileSync these tests mock.
+      const append = (text) => { const fd = fs.openSync(file, 'a'); fs.writeSync(fd, text); fs.closeSync(fd); };
+
+      it('follows the transcript the mod names, refuses others, and persists it', () => {
+        const { id } = bridged();
+        append(row({ type: 'user', uuid: 'u1', message: { content: 'hi' } }));
+        const events = [];
+        sessions.on('chat', (e) => events.push(e));
+        sessions.bridgeEvent(id, { type: 'transcript', path: '/etc/passwd.jsonl' });
+        expect(sessions.list()[0].chat).toBe(false);
+        sessions.bridgeEvent(id, { type: 'transcript', path: file });
+        expect(sessions.list()[0].chat).toBe(true);
+        expect(events[0]).toMatchObject({ id, reset: true, items: [{ kind: 'user', text: 'hi' }] });
+        expect(sessions.chatSnapshot(id)).toMatchObject({ available: true, items: [{ text: 'hi' }] });
+        const saved = JSON.parse(fs.writeFileSync.mock.calls.at(-1)[1]);
+        expect(saved[0].transcript).toBe(file);
+      });
+
+      it('a permission dialog is answered once the conversation moves on', () => {
+        const { id } = bridged();
+        sessions.bridgeEvent(id, { type: 'transcript', path: file });
+        sessions.bridgeEvent(id, { type: 'turn.start' });
+        append(row({ type: 'assistant', uuid: 'a1', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'rm x' } }] } }));
+        sessions.bridgeEvent(id, { type: 'ask', kind: 'permission', text: 'Allow Bash?', tool: 'Bash', detail: 'rm x' });
+        // The tool_use row was read before the dialog, so it is not the answer.
+        expect(sessions.list()[0]).toMatchObject({ activity: 'waiting', waiting: { kind: 'permission', tool: 'Bash' } });
+        append(row({ type: 'user', uuid: 'u2', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'done' }] } }));
+        sessions._pollChat(sessions.sessions.get(id));
+        expect(sessions.list()[0]).toMatchObject({ activity: 'working', waiting: null });
+      });
+    });
+
     it('ignores events for unknown or stopped sessions', () => {
       const { pty, id } = bridged();
       expect(sessions.bridgeEvent('nope', { type: 'turn.start' })).toBe(false);

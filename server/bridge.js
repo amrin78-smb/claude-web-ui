@@ -68,7 +68,22 @@ function launchFor(sessionId, env = process.env) {
   };
 }
 
-const TYPES = new Set(['start', 'turn.start', 'turn.complete', 'measure', 'ask', 'answered', 'end', 'image']);
+const TYPES = new Set(['start', 'turn.start', 'turn.complete', 'measure', 'ask', 'answered', 'end', 'image', 'transcript', 'partial']);
+const ASK_KINDS = new Set(['question', 'plan', 'permission']);
+const PARTIAL_MAX = 60000;
+
+// AskUserQuestion's questions, as the chat view draws them for answering.
+function parseQuestions(list) {
+  if (!Array.isArray(list)) return undefined;
+  const out = list.slice(0, 4).filter(q => q && typeof q === 'object').map(q => ({
+    question: str(q.question, 400),
+    header: str(q.header, 60),
+    multiSelect: q.multiSelect === true,
+    options: (Array.isArray(q.options) ? q.options : []).slice(0, 8).filter(o => o && typeof o === 'object')
+      .map(o => ({ label: str(o.label, 120), description: str(o.description, 300) })),
+  }));
+  return out.length ? out : undefined;
+}
 
 // Pictures we will hold and serve back to the page: only types a browser draws
 // as an <img>, never SVG (script), and a size cap well past any screenshot.
@@ -92,12 +107,30 @@ function parseEvent(body) {
     ev.reason = str(body.reason, 20) || 'answer';
     ev.answer = str(body.answer, 400);
   } else if (type === 'ask') {
-    ev.kind = body.kind === 'plan' ? 'plan' : 'question';
+    ev.kind = ASK_KINDS.has(body.kind) ? body.kind : 'question';
     ev.text = str(body.text, 300);
+    const questions = ev.kind === 'question' ? parseQuestions(body.questions) : undefined;
+    if (questions) ev.questions = questions;
+    if (ev.kind === 'plan' && body.plan) ev.plan = str(body.plan, 40000);
+    if (ev.kind === 'permission') {
+      ev.tool = str(body.tool, 120);
+      ev.detail = str(body.detail, 1200);
+    }
   } else if (type === 'measure') {
     const c = body.context && typeof body.context === 'object' ? body.context : {};
     ev.context = { tokens: num(c.tokens), window: num(c.window), percent: num(c.percent) };
     ev.cost = num(body.cost);
+  } else if (type === 'transcript') {
+    // Validated again where it is used (chat.validTranscriptPath): a path
+    // inside the CLI's own projects folder, ending .jsonl.
+    ev.path = str(body.path, 4096);
+    if (!ev.path) return null;
+  } else if (type === 'partial') {
+    ev.done = body.done === true;
+    ev.seq = num(body.seq) ?? 0;
+    const text = typeof body.text === 'string' ? body.text : '';
+    // The newest text matters most: keep the tail of a very long reply.
+    ev.text = text.length > PARTIAL_MAX ? text.slice(-PARTIAL_MAX) : text;
   } else if (type === 'end') {
     ev.conversation = str(body.conversation, 100);
   } else if (type === 'image') {

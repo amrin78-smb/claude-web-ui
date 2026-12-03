@@ -15,7 +15,9 @@
   import { resumeSession, restartSession, type Session } from '../stores/sessions';
   import Icon from './Icon.svelte';
 
-  let { session, active }: { session: Session; active: boolean } = $props();
+  // `covered`: the chat view is drawn over the terminal. It stays laid out (so
+  // the pty keeps its real size) but must not take the keyboard focus.
+  let { session, active, covered = false }: { session: Session; active: boolean; covered?: boolean } = $props();
 
   // Set while auto-resume is spawning, so the overlay doesn't flash up for the
   // frame between "stopped" and the pty appearing.
@@ -295,7 +297,8 @@
   // When this tab becomes active, fit + focus.
   $effect(() => {
     if (active && mounted) {
-      requestAnimationFrame(() => { doFit(); term?.focus(); });
+      const hidden = covered;
+      requestAnimationFrame(() => { doFit(); if (!hidden) term?.focus(); });
     }
   });
 </script>

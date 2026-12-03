@@ -113,6 +113,23 @@ not all of them at once.
 
 ## Features
 
+- **Chat view** — each session as a conversation, like claude.ai's Remote
+  Control: your messages and Claude's replies as chat, with formatted text,
+  tables and code; each tool call collapsed to one line (**Ran** `npm test`,
+  **Edited** `server/index.js` **+12 −3**) that opens to show the command, its
+  output or the diff; screenshots inline where they were taken; and the reply
+  streaming in as Claude writes it. A message box at the bottom sends to the
+  session (Enter sends, Shift+Enter is a new line; on a phone the ↑ button
+  sends), a ■ button stops Claude, and the 📎 attaches files. When Claude asks a
+  question, its options appear as buttons you can tap; a plan to review or
+  anything else interactive gets an **Open terminal** button, and the view
+  comes back to chat by itself once it's answered. Switch between **Chat** and
+  **Terminal** at the top (or Ctrl+Shift+E); the terminal keeps running
+  underneath, so slash-command menus like `/config` or `/model` are always one
+  click away. Stopped sessions still show their conversation. This reads the
+  conversation file Claude Code already keeps, so a resumed session shows its
+  earlier history too. It needs the built-in mod (Claude Code 2.1.287+);
+  sessions started before this version need a restart (or resume) first.
 - **Real terminal** — the full Claude Code TUI, right in the browser.
 - **Persistent sessions** — the running Claude lives on the server, not in the
   browser tab. Reload the page, close the laptop lid, reconnect later — your

@@ -69,4 +69,27 @@ describe('bridge images', () => {
     expect(bridge.parseEvent({ type: 'image', session: 'a', mediaType: 'image/png', data: '' })).toBeNull();
     expect(bridge.parseEvent({ type: 'image', session: 'a', mediaType: 'image/png', data: 'A'.repeat(13 * 1024 * 1024) })).toBeNull();
   });
+
+  it('keeps an ask\'s questions, plan or tool, bounded', () => {
+    const q = bridge.parseEvent({ type: 'ask', session: 'a', kind: 'question', text: 'Pick', questions: [
+      { question: 'Season?', header: 'S', multiSelect: false, options: [{ label: 'Spring', description: 'warm' }, 'junk', { label: 'x'.repeat(500) }] },
+    ] });
+    expect(q.questions).toEqual([{ question: 'Season?', header: 'S', multiSelect: false, options: [
+      { label: 'Spring', description: 'warm' }, { label: 'x'.repeat(120), description: '' },
+    ] }]);
+    const p = bridge.parseEvent({ type: 'ask', session: 'a', kind: 'permission', text: 'Allow Bash?', tool: 'Bash', detail: 'rm -rf build' });
+    expect(p).toMatchObject({ kind: 'permission', tool: 'Bash', detail: 'rm -rf build' });
+    expect(bridge.parseEvent({ type: 'ask', session: 'a', kind: 'plan', plan: '# Plan' }).plan).toBe('# Plan');
+    expect(bridge.parseEvent({ type: 'ask', session: 'a', kind: 'weird' }).kind).toBe('question');
+  });
+
+  it('passes a transcript path on (checked where it is used) and streamed text, keeping its tail', () => {
+    expect(bridge.parseEvent({ type: 'transcript', session: 'a', path: '/x/y.jsonl' })).toMatchObject({ path: '/x/y.jsonl' });
+    expect(bridge.parseEvent({ type: 'transcript', session: 'a' })).toBeNull();
+    const long = 'a'.repeat(70000) + 'END';
+    const p = bridge.parseEvent({ type: 'partial', session: 'a', text: long, seq: 5 });
+    expect(p.text.endsWith('END')).toBe(true);
+    expect(p.text.length).toBe(60000);
+    expect(bridge.parseEvent({ type: 'partial', session: 'a', done: true, seq: 9 })).toMatchObject({ done: true, seq: 9, text: '' });
+  });
 });
