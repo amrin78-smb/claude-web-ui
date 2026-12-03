@@ -20,6 +20,7 @@ const { loadConfig, saveConfig, normalizeRemote } = require('./config');
 const remoteAccess = require('./remoteAccess');
 const push = require('./push');
 const accessLog = require('./accessLog');
+const { kimiStatus } = require('./kimi');
 const crypto = require('crypto');
 const { listDir } = require('./fs');
 const { syncRepo, syncAllRepos, gitDiff, scanRepos } = require('./git');
@@ -105,7 +106,8 @@ app.get('/api/dirs', (req, res) => {
 // on an undocumented Anthropic endpoint, so failures are reported, not fatal.
 // Is the Claude CLI installed and reachable? Polled by the UI's banner.
 app.get('/api/claude', (req, res) => {
-  res.json(claudeStatus());
+  // `kimi`: whether Kimi Code is installed too, which offers it for new sessions.
+  res.json({ ...claudeStatus(), kimi: kimiStatus().found });
 });
 
 // Events from each session's bridge mod (see bridge.js). The token is what
@@ -338,7 +340,7 @@ wss.on('connection', (ws, req) => {
         break;
 
       case 'create': {
-        const session = sessions.create(msg.cwd, msg.cols, msg.rows);
+        const session = sessions.create(msg.cwd, msg.cols, msg.rows, msg.agent);
         send({ type: 'created', session });
         break;
       }
@@ -411,6 +413,9 @@ wss.on('connection', (ws, req) => {
           send({ type: 'toast', text: `attach failed: ${err.message}` });
           break;
         }
+        // Kimi gets pictures as files named in the message: the trick that
+        // makes Claude Code attach them as images is Claude Code's own.
+        if (s.agent === 'kimi') { files.push(...images); images.length = 0; }
         sessions.sendPrompt(msg.id, String(msg.text || ''), { images, files });
         break;
       }

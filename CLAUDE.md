@@ -268,6 +268,26 @@ is for whoever (human or Claude) is editing the code.
     regular files/symlinks that were added since, and snapshots first so it
     can be undone. Nested repos are excluded from snapshots: one with no
     commits makes `git add` fail outright.
+  - `kimi.js` — Kimi Code as a second agent (`session.agent`, persisted;
+    `create` takes `agent`). Stage 1 is the pty (`kimi --yolo`, `--continue`
+    to resume). Stage 2 reads Kimi's per-session event log
+    (`~/.kimi-code/sessions/wd_*/session_*/agents/main/wire.jsonl`, or
+    `$KIMI_CODE_HOME`): `KimiModel` (a ChatModel subclass, passed to
+    `ChatLog`) makes the same chat items **plus events** (turn.start/complete,
+    ask/answered from `interaction.request/resolved`, model, measure) that
+    `_pollChat` feeds to `bridgeEvent()` — so status, push and checkpoints work
+    unchanged. Events from a *loaded history* are not replayed, except when a
+    fresh session's log appears for the first time: Kimi only creates it with
+    the first message, so that first read *is* live (`_liveFromStart`).
+    There's no hook telling us which log is this pty's: `_locateKimi` matches
+    `state.json`'s `cwd`, takes the newest log (a resume), or for a fresh
+    session waits for one written after the spawn. Kimi's checkpoint is taken
+    when its turn.start is *read* (≤0.4 s late), not before the turn, since
+    nothing holds Kimi's turn. Tool args say `path` where Claude's say
+    `file_path`; Kimi records no patch, so an Edit's diff is built from its
+    old/new strings. Testing: a stand-in `kimi` script under a temporary
+    `KIMI_CODE_HOME` that writes real-format rows exercises the whole path
+    without an account; a real run needs `kimi` logged in.
   - `remoteAccess.js` — remote use through a Cloudflare Tunnel + Access. The
     server still only listens on 127.0.0.1, but a tunnelled request is a
     loopback connection too, so "connected to 127.0.0.1" stopped meaning "came

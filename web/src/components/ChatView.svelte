@@ -15,7 +15,7 @@
     checkpoints, requestCheckpoints, previewRewind, rewindTo, rewindPreview, rewindResult,
     type ChatItem, type Attachment,
   } from '../stores/chat';
-  import { activityOf, type Session } from '../stores/sessions';
+  import { activityOf, agentName, type Session } from '../stores/sessions';
   import { imageUrl, viewing } from '../stores/images';
   import { toast } from '../stores/ui';
   import ChatTool from './ChatTool.svelte';
@@ -325,6 +325,9 @@
       <div class="meta">
         {#if session.model}<span class="model" title={session.model}>{modelLabel(session.model)}</span>{/if}
         {#if session.effort}<span class="dim">{session.effort} effort</span>{/if}
+        {#if contextPct === null && session.context?.tokens}
+          <span class="dim" title="Tokens in the conversation">{Math.round(session.context.tokens / 1000)}k tokens</span>
+        {/if}
         {#if contextPct !== null}
           <span class="ctx" class:warn={contextPct >= 60} class:hot={contextPct >= 80} title="How full the context window is">
             <span class="ctxbar"><span style="width: {Math.min(100, contextPct)}%"></span></span>{Math.round(contextPct)}% context
@@ -434,12 +437,17 @@
       {#if waiting}
         <div class="ask slide-up">
           {#if waiting.kind === 'permission'}
-            <div class="ask-title"><Icon name="alert" size={14} /> Claude wants to use <b>{waiting.tool || 'a tool'}</b></div>
+            <div class="ask-title"><Icon name="alert" size={14} /> {agentName(session)} wants to use <b>{waiting.tool || 'a tool'}</b></div>
             {#if waiting.detail}<pre class="ask-detail">{waiting.detail}</pre>{/if}
             <div class="ask-actions">
-              <button class="primary" disabled={!!answered} onclick={() => answer('1', 'Allowed')}><Icon name="check" size={14} /> Allow</button>
-              <button disabled={!!answered} onclick={() => answer('\x1b', 'Denied')}>Deny</button>
-              <button class="ghost" onclick={openTerminal}>More options…</button>
+              {#if session.agent === 'kimi'}
+                <!-- Kimi's approval dialog has its own keys: answer it in the terminal. -->
+                <button class="primary" onclick={openTerminal}><Icon name="terminal" size={14} /> Answer in terminal</button>
+              {:else}
+                <button class="primary" disabled={!!answered} onclick={() => answer('1', 'Allowed')}><Icon name="check" size={14} /> Allow</button>
+                <button disabled={!!answered} onclick={() => answer('\x1b', 'Denied')}>Deny</button>
+                <button class="ghost" onclick={openTerminal}>More options…</button>
+              {/if}
             </div>
           {:else if waiting.kind === 'plan'}
             <div class="ask-title">Plan ready for review</div>
@@ -513,7 +521,7 @@
         bind:this={box}
         bind:value={text}
         rows="1"
-        placeholder={live ? (working ? 'Queue a message…' : 'Message Claude…') : 'Session stopped'}
+        placeholder={live ? (working ? 'Queue a message…' : `Message ${agentName(session)}…`) : 'Session stopped'}
         disabled={!live}
         onkeydown={onKey}
         onpaste={onPaste}

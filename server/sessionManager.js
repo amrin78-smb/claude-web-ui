@@ -11,6 +11,17 @@ const path = require('path');
 const crypto = require('crypto');
 const { EventEmitter } = require('events');
 const { spawnClaude, hasClaudeHistory } = require('./claude');
+const kimi = require('./kimi');
+
+// Which CLI a session runs. 'claude' unless asked otherwise.
+const AGENTS = new Set(['claude', 'kimi']);
+const agentOf = a => (AGENTS.has(a) ? a : 'claude');
+function hasHistory(agent, cwd) {
+  return agent === 'kimi' ? kimi.hasKimiHistory(cwd) : hasClaudeHistory(cwd);
+}
+function validLogPath(agent, p) {
+  return agent === 'kimi' ? kimi.validWirePath(p) : validTranscriptPath(p);
+}
 const { readUsage } = require('./usage');
 const wakeLock = require('./wakeLock');
 const { ChatLog, validTranscriptPath } = require('./chat');
@@ -32,7 +43,8 @@ const IDLE_MS = 1500;
 // Strip ANSI escapes and return the last non-empty line of a buffer, for the
 // "finished" notification preview.
 function lastLine(buffer) {
-  const clean = String(buffer || '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+  // CSI codes, and OSC ones (titles, hyperlinks: ESC ] … BEL or ESC \\).
+  const clean = String(buffer || '').replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
   const lines = clean.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   const line = lines[lines.length - 1] || '';
   return line.length > 120 ? line.slice(0, 120) + '…' : line;
@@ -112,6 +124,7 @@ class SessionManager extends EventEmitter {
       context: s.context || null, cost: s.cost ?? null,
       images: (s.images || []).map(imageMeta),
       chat: !!s.transcript,
+      agent: s.agent || 'claude',
       model: s.model || null, effort: s.effort || null,
     };
   }
@@ -141,7 +154,7 @@ class SessionManager extends EventEmitter {
   // Point a session's chat at a transcript file. A new conversation (/clear,
   // a resume that forks) gets a new file, and the chat starts over with it.
   setTranscript(s, file) {
-    const valid = validTranscriptPath(file);
+    const valid = validLogPath(s.agent, file);
     if (!valid) return false;
     if (s.transcript === valid && s.chat) {
       // Same conversation (a resume): keep the log, but this is a new
@@ -150,7 +163,7 @@ class SessionManager extends EventEmitter {
       return true;
     }
     s.transcript = valid;
-    s.chat = new ChatLog(valid, (img, tool) => this._addImage(s, img, tool));
+    s.chat = this._newLog(s, valid);
     s.partial = '';
     this._persist();
     this._pollChat(s);
@@ -158,11 +171,37 @@ class SessionManager extends EventEmitter {
     return true;
   }
 
+  _newLog(s, file) {
+    return new ChatLog(file, (img, tool) => this._addImage(s, img, tool), s.agent === 'kimi' ? kimi.KimiModel : undefined);
+  }
+
+  // Kimi sessions: find this pty's log by folder (see kimi.js). A resumed
+  // session takes the folder's newest log at once; a fresh one waits for a
+  // log written since it started. Settled once a log newer than the spawn
+  // is bound.
+  _locateKimi(s) {
+    if (s.agent !== 'kimi' || s._kimiLocked || !s.pty) return;
+    const now = Date.now();
+    if (s._kimiNextLook && now < s._kimiNextLook) return;
+    s._kimiNextLook = now + 1500;
+    const since = s._kimiSince || 0;
+    const found = kimi.sessionsFor(s.cwd).find(x => !since || x.mtime >= since - 2000);
+    if (!found) return;
+    if (found.mtime >= (s._kimiSpawned || 0)) s._kimiLocked = true;
+    if (s.transcript !== found.wire) {
+      // A fresh session's log is created by its first message, so everything
+      // in it is this run's: its first read is live, not history to skip.
+      s._liveFromStart = !!s._kimiSince;
+      this.setTranscript(s, found.wire);
+    }
+  }
+
   // Read whatever the CLI appended and tell the pages.
   _pollChat(s) {
-    if (!s.chat) return;
+    if (!s.chat || s._polling) return;
     let delta;
-    try { delta = s.chat.poll(); } catch { return; }
+    s._polling = true;
+    try { delta = s.chat.poll(); } catch { return; } finally { s._polling = false; }
     if (s._imagesChanged) { s._imagesChanged = false; this._emitSession(s); }
     if (!delta) return;
     if (delta.items.length && s.partial) {
@@ -180,7 +219,16 @@ class SessionManager extends EventEmitter {
       this._setBusy(s, true);
       this._emitSession(s);
     }
-    this.emit('chat', { id: s.id, reset: delta.reset, items: delta.reset ? s.chat.snapshot() : delta.items, removed: delta.removed });
+    if (delta.items.length || delta.removed.length || delta.reset) {
+      this.emit('chat', { id: s.id, reset: delta.reset, items: delta.reset ? s.chat.snapshot() : delta.items, removed: delta.removed });
+    }
+    // Status from the log itself (Kimi): only for rows read live — replaying
+    // a loaded history's turn endings would announce long-finished turns.
+    const live = !delta.reset || s._liveFromStart;
+    if (delta.reset) s._liveFromStart = false;
+    if (live && delta.events && delta.events.length && s.pty && s.status !== 'stopped') {
+      for (const ev of delta.events) this.bridgeEvent(s.id, ev);
+    }
   }
 
   _ensureChatTimer() {
@@ -188,7 +236,9 @@ class SessionManager extends EventEmitter {
     this._chatTimer = setInterval(() => {
       let any = false;
       for (const s of this.sessions.values()) {
-        if (!s.chat || !s.pty || s.status === 'stopped') continue;
+        if (!s.pty || s.status === 'stopped') continue;
+        if (s.agent === 'kimi' && !s._kimiLocked) { any = true; this._locateKimi(s); }
+        if (!s.chat) continue;
         any = true;
         this._pollChat(s);
       }
@@ -252,9 +302,7 @@ class SessionManager extends EventEmitter {
   chatSnapshot(id) {
     const s = this.sessions.get(id);
     if (!s) return null;
-    if (!s.chat && s.transcript) {
-      s.chat = new ChatLog(s.transcript, (img, tool) => this._addImage(s, img, tool));
-    }
+    if (!s.chat && s.transcript) s.chat = this._newLog(s, s.transcript);
     if (!s.chat) return { id, items: [], partial: '', available: false };
     if (!s.chat.loaded) { try { s.chat.poll(); } catch {} }
     if (s._imagesChanged) { s._imagesChanged = false; this._emitSession(s); }
@@ -309,7 +357,7 @@ class SessionManager extends EventEmitter {
   // Persist the current open-session list (metadata only) to disk.
   _persist() {
     try {
-      const data = [...this.sessions.values()].map(s => ({ id: s.id, cwd: s.cwd, title: s.title, transcript: s.transcript || undefined }));
+      const data = [...this.sessions.values()].map(s => ({ id: s.id, cwd: s.cwd, title: s.title, agent: s.agent && s.agent !== 'claude' ? s.agent : undefined, transcript: s.transcript || undefined }));
       fs.writeFileSync(SESSIONS_PATH, JSON.stringify(data, null, 2));
     } catch {}
   }
@@ -325,15 +373,17 @@ class SessionManager extends EventEmitter {
       if (!r || !r.id || !r.cwd) continue;
       if (this.sessions.has(r.id)) continue;
       if (!fs.existsSync(r.cwd)) continue; // folder is gone — drop it
+      const agent = agentOf(r.agent);
       this.sessions.set(r.id, {
         id: r.id,
         cwd: r.cwd,
+        agent,
         title: r.title || path.basename(r.cwd) || r.cwd,
         status: 'stopped',
         buffer: '',
         pty: null,
-        resumable: hasClaudeHistory(r.cwd),
-        transcript: validTranscriptPath(r.transcript) || undefined,
+        resumable: hasHistory(agent, r.cwd),
+        transcript: validLogPath(agent, r.transcript) || undefined,
         busy: false,
         usage: null,
         preview: '',
@@ -398,6 +448,11 @@ class SessionManager extends EventEmitter {
     }
     switch (ev.type) {
       case 'turn.start':
+        // Claude's turn.start arrives through /api/bridge, which takes the
+        // checkpoint itself (and holds the turn for it). Kimi's is read from
+        // its log a moment after the fact, so it's taken here, best-effort.
+        if (s.agent === 'kimi') this.checkpoint(s.id);
+        // falls through
       case 'answered':
         s.activity = 'working';
         s.waiting = null;
@@ -465,7 +520,8 @@ class SessionManager extends EventEmitter {
         s._imagesChanged = false;
         break;
       case 'measure':
-        if (ev.context && ev.context.window) s.context = ev.context;
+        // Kimi reports a token count but no window size.
+        if (ev.context && (ev.context.window || ev.context.tokens)) s.context = ev.context;
         if (ev.cost != null) s.cost = ev.cost;
         // Account-wide, not per session: whoever reported last is current.
         if (ev.rateLimits && ev.rateLimits.length) this.emit('ratelimits', ev.rateLimits);
@@ -499,7 +555,8 @@ class SessionManager extends EventEmitter {
       // dead pty's exit so we don't clobber the live session.
       if (session.pty !== thisPty) return;
       this._pollChat(session);
-      const notice = `\r\n\x1b[33m[Claude exited (code ${exitCode}). Click "Restart Claude" to start again.]\x1b[0m\r\n`;
+      const who = session.agent === 'kimi' ? 'Kimi' : 'Claude';
+      const notice = `\r\n\x1b[33m[${who} exited (code ${exitCode}). Click "Restart" to start again.]\x1b[0m\r\n`;
       this._emitData(session, notice);
       clearTimeout(session._idleTimer);
       this._setBusy(session, false);
@@ -507,7 +564,7 @@ class SessionManager extends EventEmitter {
       session.status = 'stopped';
       // Recheck now that Claude has actually run — a transcript may exist even
       // though _spawn() unconditionally set resumable=false at launch time.
-      session.resumable = hasClaudeHistory(session.cwd);
+      session.resumable = hasHistory(session.agent, session.cwd);
       // Do NOT delete the session — the user can restart it.
       this._emitSession(session);
     });
@@ -531,7 +588,17 @@ class SessionManager extends EventEmitter {
 
     let thisPty;
     try {
-      thisPty = spawnClaude(session.cwd, cols, rows, { resume, sessionId: session.id });
+      if (session.agent === 'kimi') {
+        // Kimi's log is found by folder (see _locateKimi).
+        session._kimiSpawned = Date.now();
+        session._kimiSince = resume ? 0 : session._kimiSpawned;
+        session._kimiLocked = false;
+        session._kimiNextLook = 0;
+        if (!resume) { session.transcript = undefined; session.chat = null; }
+        thisPty = kimi.spawnKimi(session.cwd, cols, rows, { resume });
+      } else {
+        thisPty = spawnClaude(session.cwd, cols, rows, { resume, sessionId: session.id });
+      }
     } catch (err) {
       const notice = `\r\n\x1b[31m[failed to launch Claude: ${err.message}]\x1b[0m\r\n`;
       this._emitData(session, notice);
@@ -540,6 +607,7 @@ class SessionManager extends EventEmitter {
       return;
     }
     this._wirePty(session, thisPty);
+    if (session.agent === 'kimi') this._ensureChatTimer();
     // 'starting' -> 'running' right after spawn.
     this._emitSession(session);
   }
@@ -549,13 +617,15 @@ class SessionManager extends EventEmitter {
   // ghost from THIS app's own sessions.json), stop short of spawning and let the
   // existing "resume last conversation" overlay offer it, instead of silently
   // starting a fresh conversation over top of it.
-  create(cwd, cols = 120, rows = 30) {
+  create(cwd, cols = 120, rows = 30, agent = 'claude') {
     if (!cwd || !fs.existsSync(cwd)) cwd = os.homedir();
+    agent = agentOf(agent);
     const id = crypto.randomUUID();
-    const priorHistory = hasClaudeHistory(cwd);
+    const priorHistory = hasHistory(agent, cwd);
     const session = {
       id,
       cwd,
+      agent,
       title: path.basename(cwd) || cwd,
       status: priorHistory ? 'stopped' : 'starting',
       buffer: '',

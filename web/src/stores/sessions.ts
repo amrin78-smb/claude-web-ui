@@ -39,6 +39,8 @@ export type Session = {
   } | null;
   // The session has a transcript the chat view can show.
   chat?: boolean;
+  // Which CLI runs in it: Claude Code (default) or Kimi Code.
+  agent?: 'claude' | 'kimi';
   // The model and effort the session's last step ran at (from the mod).
   model?: string | null;
   effort?: string | null;
@@ -122,8 +124,23 @@ conn.onStatus((s) => {
   if (s === 'connected') conn.send({ type: 'list' });
 });
 
+// The agent new sessions start with: whichever was picked last, on this device.
+function initialAgent(): 'claude' | 'kimi' {
+  try { return localStorage.getItem('newAgent') === 'kimi' ? 'kimi' : 'claude'; } catch { return 'claude'; }
+}
+export const newAgent = writable<'claude' | 'kimi'>(initialAgent());
+newAgent.subscribe((a) => { try { localStorage.setItem('newAgent', a); } catch {} });
+// Whether Kimi Code is installed on the server's machine (from /api/claude).
+export const kimiAvailable = writable(false);
+fetch('/api/claude').then((r) => r.json()).then((s) => kimiAvailable.set(!!s.kimi)).catch(() => {});
+
+export function agentName(s: Pick<Session, 'agent'> | null | undefined): string {
+  return s?.agent === 'kimi' ? 'Kimi' : 'Claude';
+}
+
 export function createSession(cwd: string, cols = 120, rows = 30) {
-  conn.send({ type: 'create', cwd, cols, rows });
+  const agent = get(kimiAvailable) ? get(newAgent) : 'claude';
+  conn.send({ type: 'create', cwd, cols, rows, agent });
 }
 export function closeSession(id: string) {
   conn.send({ type: 'close', id });

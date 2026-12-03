@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { sessions, activeId, createSession, setSessionCwd } from '../stores/sessions';
+  import { sessions, activeId, createSession, setSessionCwd, newAgent, kimiAvailable } from '../stores/sessions';
   import { showFolderPicker, folderPickerTarget, toast } from '../stores/ui';
   import Icon from './Icon.svelte';
 
@@ -62,6 +62,13 @@
 <div class="overlay" onclick={onOverlayClick}>
   <div class="modal">
     <h3>Choose working folder</h3>
+    {#if $kimiAvailable && $folderPickerTarget === 'new'}
+      <div class="agent-pick" role="radiogroup" aria-label="Agent">
+        <span>Run with</span>
+        <button class:sel={$newAgent === 'claude'} role="radio" aria-checked={$newAgent === 'claude'} onclick={() => newAgent.set('claude')}>Claude Code</button>
+        <button class:sel={$newAgent === 'kimi'} role="radio" aria-checked={$newAgent === 'kimi'} onclick={() => newAgent.set('kimi')}>Kimi Code</button>
+      </div>
+    {/if}
 
     <div class="pathbar">{pathLabel}</div>
 
@@ -86,7 +93,7 @@
         bind:value={manualInput}
         onkeydown={onManualKeydown}
       />
-      <span class="hint">Pick a folder for Claude Code to work in.</span>
+      <span class="hint">Pick a folder for {$kimiAvailable && $folderPickerTarget === 'new' && $newAgent === 'kimi' ? 'Kimi Code' : 'Claude Code'} to work in.</span>
       <button class="ghost" onclick={close}>Cancel</button>
       <button class="primary" onclick={useFolder}>Use this folder</button>
     </div>
@@ -127,4 +134,7 @@
     font-size: 12px;
     color: var(--muted);
   }
+  .agent-pick { display: flex; align-items: center; gap: 6px; padding: 10px 18px; border-bottom: 1px solid var(--border); font-size: 12.5px; color: var(--muted); }
+  .agent-pick button { padding: 4px 12px; font-size: 12.5px; border-radius: 999px; }
+  .agent-pick button.sel { background: var(--accent); border-color: var(--accent); color: #fff; }
 </style>

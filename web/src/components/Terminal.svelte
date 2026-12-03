@@ -12,7 +12,7 @@
   import { fontSize } from '../stores/theme';
   import { toast } from '../stores/ui';
   import { config, configLoaded } from '../stores/config';
-  import { resumeSession, restartSession, type Session } from '../stores/sessions';
+  import { resumeSession, restartSession, agentName, type Session } from '../stores/sessions';
   import Icon from './Icon.svelte';
 
   // `covered`: the chat view is drawn over the terminal. It stays laid out (so
@@ -320,7 +320,7 @@
         <h3>Session stopped</h3>
         <p>No saved conversation to resume for <code>{session.title}</code>.</p>
         <div class="actions">
-          <button class="primary" onclick={startFresh}><Icon name="play" size={14} /> Start Claude</button>
+          <button class="primary" onclick={startFresh}><Icon name="play" size={14} /> Start {agentName(session)}</button>
         </div>
       {/if}
     </div>

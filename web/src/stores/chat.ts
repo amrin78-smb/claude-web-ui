@@ -130,6 +130,9 @@ const short = (s: unknown, n = 120) => {
   return t.length > n ? t.slice(0, n) + '…' : t;
 };
 
+// Kimi's tools name the file `path` where Claude's say `file_path`.
+const fileArg = (i: Record<string, any>) => i.file_path ?? i.path ?? i.notebook_path;
+
 function baseName(p: unknown): string {
   const s = String(p ?? '');
   return s.split(/[\\/]/).filter(Boolean).pop() || s;
@@ -143,9 +146,11 @@ export function toolSummary(item: ChatItem): { verb: string; subject: string; mo
   const name = item.name ?? '';
   switch (name) {
     case 'Bash': return { verb: v('Ran', 'Running'), subject: short(i.description || i.command, 140), mono: !i.description };
-    case 'Read': return { verb: v('Read', 'Reading'), subject: baseName(i.file_path), mono: true };
-    case 'Edit': case 'MultiEdit': return { verb: v('Edited', 'Editing'), subject: baseName(i.file_path), mono: true };
-    case 'Write': return { verb: v('Wrote', 'Writing'), subject: baseName(i.file_path), mono: true };
+    case 'Read': return { verb: v('Read', 'Reading'), subject: baseName(fileArg(i)), mono: true };
+    case 'Edit': case 'MultiEdit': return { verb: v('Edited', 'Editing'), subject: baseName(fileArg(i)), mono: true };
+    case 'Write': return { verb: v('Wrote', 'Writing'), subject: baseName(fileArg(i)), mono: true };
+    case 'FetchURL': return { verb: v('Fetched', 'Fetching'), subject: short(i.url, 100), mono: false };
+    case 'ReadMediaFile': return { verb: v('Viewed', 'Viewing'), subject: baseName(fileArg(i)), mono: true };
     case 'NotebookEdit': return { verb: v('Edited', 'Editing'), subject: baseName(i.notebook_path), mono: true };
     case 'Grep': return { verb: v('Searched for', 'Searching for'), subject: short(i.pattern, 80), mono: true };
     case 'Glob': return { verb: v('Listed', 'Listing'), subject: short(i.pattern, 80), mono: true };
@@ -205,7 +210,7 @@ export function isInteractiveCommand(text: string): boolean {
 // ---- the task list Claude keeps (TaskCreate/TaskUpdate, or the older TodoWrite) ----
 
 export type Task = { id: string; text: string; active?: string; status: 'pending' | 'in_progress' | 'completed' };
-export const TASK_TOOLS = new Set(['TaskCreate', 'TaskUpdate', 'TodoWrite', 'TaskList', 'TaskGet']);
+export const TASK_TOOLS = new Set(['TaskCreate', 'TaskUpdate', 'TodoWrite', 'TaskList', 'TaskGet', 'TodoList']);
 
 export function taskList(items: ChatItem[]): Task[] {
   let tasks = new Map<string, Task>();
@@ -213,11 +218,11 @@ export function taskList(items: ChatItem[]): Task[] {
   for (const it of items) {
     if (it.kind !== 'tool' || !it.name || !TASK_TOOLS.has(it.name)) continue;
     const i = it.input ?? {};
-    if (it.name === 'TodoWrite' && Array.isArray(i.todos)) {
-      // Each TodoWrite is the whole list.
+    if ((it.name === 'TodoWrite' || it.name === 'TodoList') && Array.isArray(i.todos)) {
+      // Each call is the whole list (Kimi's TodoList names items `title`).
       tasks = new Map();
       i.todos.forEach((t: any, k: number) => tasks.set(String(k), {
-        id: String(k), text: String(t.content ?? ''), active: t.activeForm, status: t.status ?? 'pending',
+        id: String(k), text: String(t.content ?? t.title ?? ''), active: t.activeForm, status: t.status ?? 'pending',
       }));
     } else if (it.name === 'TaskCreate' && it.status !== 'error') {
       const id = it.taskId ?? `new${++n}`;

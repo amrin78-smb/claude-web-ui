@@ -15,7 +15,7 @@
         onclick={() => setActive(s.id)}
       >
         <StatusDot status={s.status} activity={s.activity ?? (s.busy ? 'working' : null)} title={activityLabel(s)} size={7} />
-        <span class="label">{s.title}</span>
+        <span class="label">{s.title}</span>{#if s.agent === 'kimi'}<span class="agent-badge" title="Kimi Code">Kimi</span>{/if}
         <button
           class="ghost close"
           title="Close session"
@@ -107,4 +107,5 @@
     color: var(--accent);
     background: var(--panel-2);
   }
+  .agent-badge { font-size: 9.5px; font-weight: 600; letter-spacing: .02em; padding: 0 5px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); margin-left: 4px; flex: none; }
 </style>

@@ -324,7 +324,7 @@ class ChatModel {
       this.byId.delete(gone.id);
       this.changed.delete(gone.id);
     }
-    const out = { items: [...this.changed.values()], removed: [...this.removed] };
+    const out = { items: [...this.changed.values()], removed: [...this.removed], events: [] };
     this.changed.clear();
     this.removed.clear();
     return out;
@@ -342,9 +342,12 @@ function formatDuration(ms) {
  * appended since last time; only complete lines are consumed, so a row the
  * CLI is halfway through writing waits for the next poll. */
 class ChatLog {
-  constructor(file, addImage) {
+  // `Model` turns rows into items: ChatModel for Claude's transcript,
+  // kimi.js's KimiModel for Kimi's wire log.
+  constructor(file, addImage, Model = ChatModel) {
     this.file = file;
-    this.model = new ChatModel(addImage);
+    this.Model = Model;
+    this.model = new Model(addImage);
     this.offset = 0;
     this.loaded = false;
   }
@@ -382,7 +385,7 @@ class ChatLog {
     let reset = false;
     if (!this.loaded || size < this.offset) {
       // First read (or the file was rewritten): start from the tail.
-      this.model = new ChatModel(this.model.addImage);
+      this.model = new this.Model(this.model.addImage);
       const start = Math.max(0, size - TAIL_BYTES);
       const buf = this._readRange(start, size);
       this.offset = start + (buf.length ? this._consume(buf, start > 0) : 0);
@@ -395,7 +398,7 @@ class ChatLog {
       return null;
     }
     const delta = this.model.flush();
-    if (!reset && !delta.items.length && !delta.removed.length) return null;
+    if (!reset && !delta.items.length && !delta.removed.length && !delta.events.length) return null;
     return { reset, ...delta };
   }
 

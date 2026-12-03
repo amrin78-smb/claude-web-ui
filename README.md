@@ -154,6 +154,15 @@ not all of them at once.
   isn't rewound, so the message box is prefilled with a note telling Claude.
   The newest 60 per session are kept. Set `CLAUDE_WEB_UI_NO_CHECKPOINTS=1` to
   turn it off.
+- **Kimi Code too** — if Kimi Code is installed, **New session** offers
+  *Run with: Claude Code / Kimi Code* (it remembers your last choice). A Kimi
+  session runs `kimi` in the same terminal (started in its "Ask When Needed"
+  mode: routine work runs, risky actions still ask), with a **Kimi** badge on
+  its tab, and gets the chat view, live status, "finished"/"needs you"
+  notifications, the task checklist and checkpoints — read from Kimi's own
+  session log. Kimi's approval prompts are answered in the terminal (the chat
+  shows them and opens it for you). Not for Kimi: the "/" menu, plan usage
+  bars, and pictures as real image attachments (they're named as files).
 - **Real terminal** — the full Claude Code TUI, right in the browser.
 - **Persistent sessions** — the running Claude lives on the server, not in the
   browser tab. Reload the page, close the laptop lid, reconnect later — your
