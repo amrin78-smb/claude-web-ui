@@ -156,6 +156,9 @@ export const register: Register = on => {
     await post($, 'measure', {
       context: { tokens: e.context.tokens, window: e.context.window, percent: e.context.percent },
       cost: e.cost?.usd,
+      // The plan's 5-hour and weekly windows, from the API's own response
+      // headers: the sidebar's usage bars, with no extra request.
+      rateLimits: e.rateLimits,
     })
     return next(e)
   })

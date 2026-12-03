@@ -120,6 +120,11 @@ function parseEvent(body) {
     const c = body.context && typeof body.context === 'object' ? body.context : {};
     ev.context = { tokens: num(c.tokens), window: num(c.window), percent: num(c.percent) };
     ev.cost = num(body.cost);
+    if (Array.isArray(body.rateLimits)) {
+      ev.rateLimits = body.rateLimits.slice(0, 8)
+        .filter(r => r && typeof r === 'object' && num(r.percentUsed) !== undefined)
+        .map(r => ({ kind: str(r.kind, 40), percentUsed: num(r.percentUsed), resetsAt: str(r.resetsAt, 40) || null }));
+    }
   } else if (type === 'transcript') {
     // Validated again where it is used (chat.validTranscriptPath): a path
     // inside the CLI's own projects folder, ending .jsonl.

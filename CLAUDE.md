@@ -291,6 +291,18 @@ is for whoever (human or Claude) is editing the code.
     messages an open window. Testing: headless/automated Chrome usually can't
     *receive* from FCM (the server send still returns 201), so drive the
     service worker with CDP `ServiceWorker.deliverPushMessage` instead.
+  - `planUsage.js` — the sidebar's 5-hour / weekly bars. Two sources: the
+    bridge mod's `session.measure` carries `rateLimits` (the plan windows from
+    the rate-limit headers of Claude's own API replies — free, current while
+    anything works, never throttled), and Anthropic's internal
+    `/api/oauth/usage` endpoint as the fallback. That endpoint began answering
+    429 to the app polling it from every tab on every machine each minute, and
+    there was no backoff, so the sidebar just said "unavailable". Now it's
+    skipped while a live reading is under 10 min old, called at most every
+    5 min otherwise, and left alone as long as a 429's Retry-After (else 15 min)
+    says; a failure keeps the last reading rather than erroring. Readings are
+    account-wide, so the newest from any session wins. The page rolls a window
+    to 0% once its `resetsAt` has passed.
   - `config.js` — load/save `config.json` (repo URL/branch/autoSync,
     recent/pinned folders). Normalizes shape on load.
 - `web/` — frontend, Vite + Svelte 5 (runes mode) + TypeScript.

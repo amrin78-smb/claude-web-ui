@@ -98,25 +98,81 @@ function normalize(oauth, raw) {
   };
 }
 
-// Cache briefly — several browser tabs may poll this at once.
-let cache = null;
+// Two sources. The live one: every Claude reply in a session carries the
+// plan's rate-limit headers, and the bridge mod passes them on
+// (session.measure's `rateLimits`) — free, current while anything is
+// working, and never rate-limited. The endpoint above is the fallback for
+// when nothing has run yet (or the CLI has no mods); it started answering
+// 429 to the app's polling (every tab, on every machine, each minute), so it
+// is now called at most every 5 minutes, skipped while live figures are
+// fresh, and left alone for as long as a 429 says.
+let live = null;            // { fiveHour, sevenDay, at }
+let cache = null;           // last good endpoint reading
 let cacheAt = 0;
-const CACHE_MS = 20_000;
+let backoffUntil = 0;
+let lastError = null;
+const CACHE_MS = 5 * 60_000;
+const LIVE_FRESH_MS = 10 * 60_000;
+const BACKOFF_429_MS = 15 * 60_000;
+const BACKOFF_MS = 2 * 60_000;
 
-async function getPlanUsage() {
-  if (cache && Date.now() - cacheAt < CACHE_MS) return cache;
+function liveWindow(list, kind) {
+  const r = list.find(x => x.kind === kind);
+  if (!r) return null;
+  return { percent: r.percentUsed, resetsAt: r.resetsAt ? Date.parse(r.resetsAt) || null : null, severity: null };
+}
 
+function setLive(list, now = Date.now()) {
+  if (!Array.isArray(list) || !list.length) return;
+  const fiveHour = liveWindow(list, 'five_hour');
+  const sevenDay = liveWindow(list, 'seven_day');
+  if (!fiveHour && !sevenDay) return;
+  live = { fiveHour: fiveHour || (live && live.fiveHour), sevenDay: sevenDay || (live && live.sevenDay), at: now };
+}
+
+async function fetchEndpoint(now) {
   const oauth = await getValidOAuth();
   const res = await fetch(USAGE_URL, {
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${oauth.accessToken}` },
     signal: AbortSignal.timeout(5000),
   });
-  if (!res.ok) throw new Error(`usage fetch failed: ${res.status}`);
-  const raw = await res.json();
-
-  cache = normalize(oauth, raw);
-  cacheAt = Date.now();
-  return cache;
+  if (!res.ok) {
+    const retry = Number(res.headers.get('retry-after'));
+    backoffUntil = now + (res.status === 429 ? (retry > 0 ? retry * 1000 : BACKOFF_429_MS) : BACKOFF_MS);
+    throw new Error(`usage fetch failed: ${res.status}`);
+  }
+  cache = normalize(oauth, await res.json());
+  cacheAt = now;
 }
 
-module.exports = { getPlanUsage };
+async function getPlanUsage({ now = Date.now(), fetcher = fetchEndpoint } = {}) {
+  const liveFresh = live && now - live.at < LIVE_FRESH_MS;
+  if (!liveFresh && now - cacheAt > CACHE_MS && now >= backoffUntil) {
+    try { await fetcher(now); lastError = null; } catch (err) {
+      lastError = err;
+      if (now >= backoffUntil) backoffUntil = now + BACKOFF_MS;
+    }
+  }
+  if (!cache && !live) throw lastError || new Error('no usage reading yet');
+  // The newer source wins for the two main windows; the endpoint alone has
+  // the per-model splits and the limit severity, kept as they were.
+  const base = cache || {
+    subscriptionType: null, rateLimitTier: null, fiveHour: null, sevenDay: null,
+    sevenDayOpus: null, sevenDaySonnet: null, spend: null,
+  };
+  const useLive = live && (!cache || live.at >= cacheAt);
+  const merge = (fromLive, fromCache) => (fromLive ? { ...fromLive, severity: fromCache ? fromCache.severity : null } : fromCache);
+  return {
+    ...base,
+    fiveHour: useLive ? merge(live.fiveHour, base.fiveHour) : base.fiveHour,
+    sevenDay: useLive ? merge(live.sevenDay, base.sevenDay) : base.sevenDay,
+    source: useLive ? 'live' : 'endpoint',
+    asOf: useLive ? live.at : cacheAt,
+  };
+}
+
+function _reset() {
+  live = null; cache = null; cacheAt = 0; backoffUntil = 0; lastError = null;
+}
+
+module.exports = { getPlanUsage, setLive, normalize, _reset };

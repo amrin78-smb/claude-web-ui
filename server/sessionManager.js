@@ -406,6 +406,8 @@ class SessionManager extends EventEmitter {
       case 'measure':
         if (ev.context && ev.context.window) s.context = ev.context;
         if (ev.cost != null) s.cost = ev.cost;
+        // Account-wide, not per session: whoever reported last is current.
+        if (ev.rateLimits && ev.rateLimits.length) this.emit('ratelimits', ev.rateLimits);
         break;
       default:
         break;

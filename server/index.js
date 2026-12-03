@@ -27,7 +27,7 @@ const { runUpdate, systemdUserUnit } = require('./update');
 const { planBackup, createBackup, restoreBackup } = require('./backup');
 const { installMode } = require('./update');
 const sessions = require('./sessionManager');
-const { getPlanUsage } = require('./planUsage');
+const planUsage = require('./planUsage');
 
 const PORT = process.env.PORT || 4280;
 const HOST = '127.0.0.1';
@@ -153,7 +153,7 @@ app.post('/api/push/test', async (req, res) => {
 
 app.get('/api/plan-usage', async (req, res) => {
   try {
-    res.json(await getPlanUsage());
+    res.json(await planUsage.getPlanUsage());
   } catch (err) {
     res.status(502).json({ error: err.message });
   }
@@ -707,6 +707,9 @@ sessions.on('attention', ({ id, title, kind, text }) => {
     body: kind === 'plan' ? 'Plan ready for review' : (text || 'Claude has a question'),
   }, { cfg: loadConfig() });
 });
+
+// Plan usage as Claude's own API responses report it (planUsage.js).
+sessions.on('ratelimits', (list) => planUsage.setLive(list));
 
 bridge.configure({ port: PORT });
 readCliVersion(v => console.log(`  Claude CLI: ${v || 'version unknown'} · live status ${bridge.enabled() ? 'on' : 'off'}`));

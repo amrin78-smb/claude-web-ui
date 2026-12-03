@@ -14,19 +14,31 @@ export type PlanUsage = {
   sevenDayOpus: UsageWindow | null;
   sevenDaySonnet: UsageWindow | null;
   spend: { percent: number; usedMinor: number; currency: string } | null;
+  // 'live': from Claude's own replies in a session (via the bridge mod);
+  // 'endpoint': from the usage endpoint. asOf: when that reading was taken.
+  source?: 'live' | 'endpoint';
+  asOf?: number;
 };
 
 export const planUsage = writable<PlanUsage | null>(null);
 // Set once a fetch fails, so the UI can hide the widget rather than show stale data.
 export const planUsageError = writable<string | null>(null);
 
-const POLL_MS = 60_000;
+// Polls this server only, which answers from what it already has.
+const POLL_MS = 30_000;
+
+// A reading taken before its window reset is out of date: the window is empty.
+function rolled(w: UsageWindow | null): UsageWindow | null {
+  if (w && w.resetsAt && w.resetsAt < Date.now()) return { ...w, percent: 0, resetsAt: null };
+  return w;
+}
 
 async function refresh() {
   try {
     const res = await fetch('/api/plan-usage');
     if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || `HTTP ${res.status}`);
-    planUsage.set(await res.json());
+    const u: PlanUsage = await res.json();
+    planUsage.set({ ...u, fiveHour: rolled(u.fiveHour), sevenDay: rolled(u.sevenDay) });
     planUsageError.set(null);
   } catch (err) {
     planUsageError.set(err instanceof Error ? err.message : String(err));

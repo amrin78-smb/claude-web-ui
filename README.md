@@ -133,6 +133,9 @@ not all of them at once.
   conversation file Claude Code already keeps, so a resumed session shows its
   earlier history too. It needs the built-in mod (Claude Code 2.1.287+);
   sessions started before this version need a restart (or resume) first.
+- **Plan usage** — the bottom of the sidebar shows how much of your 5-hour and
+  weekly limits is used, and when each resets. The figures come from Claude's
+  own replies in your sessions, so they're current while anything is working.
 - **Real terminal** — the full Claude Code TUI, right in the browser.
 - **Persistent sessions** — the running Claude lives on the server, not in the
   browser tab. Reload the page, close the laptop lid, reconnect later — your
