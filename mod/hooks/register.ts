@@ -80,10 +80,27 @@ function findImages(value: unknown): Found[] {
   return out
 }
 
+// The slash commands this session offers (built-ins, the user's commands and
+// skills, plugins', MCP prompts), for the chat view's "/" list.
+async function postCommands($: EngineInterface) {
+  try {
+    const list = await $.command.list()
+    await post($, 'commands', {
+      commands: list.map(c => ({ name: c.name, description: c.description, source: c.source })),
+    })
+  } catch {
+    // An older engine without the list: the chat just offers none.
+  }
+}
+
+// Last model/effort reported, so a step that changes neither posts nothing.
+let lastModel = ''
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const r = await next(e)
     await post($, 'start')
+    await postCommands($)
     return r
   })
 
@@ -92,6 +109,7 @@ export const register: Register = on => {
   on('classic.SessionStart', async ($, e, next) => {
     if (e.agent_id === undefined && typeof e.transcript_path === 'string') {
       await post($, 'transcript', { path: e.transcript_path, source: e.source })
+      if (typeof e.model === 'string' && e.model) await post($, 'model', { model: e.model })
     }
     return next(e)
   })
@@ -102,6 +120,12 @@ export const register: Register = on => {
   on('turn.step', async function* ($, e, next) {
     const stream = next(e)
     if (e.agentId !== undefined) return yield* stream
+    // Which model and effort this step runs at, for the chat's header.
+    const key = `${e.model}|${e.effort ?? ''}`
+    if (key !== lastModel) {
+      lastModel = key
+      send($, 'model', { model: e.model, effort: e.effort === undefined ? undefined : String(e.effort) })
+    }
     let text = ''
     let last = 0
     let dirty = false

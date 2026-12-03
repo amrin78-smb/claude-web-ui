@@ -354,6 +354,10 @@ wss.on('connection', (ws, req) => {
         break;
       }
 
+      case 'commands':
+        send({ type: 'commands', id: msg.id, commands: sessions.commands(msg.id) });
+        break;
+
       case 'accesslog':
         // Settings -> Remote access -> Recent access.
         send({ type: 'accesslog', entries: accessLog.recent(100) });

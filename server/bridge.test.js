@@ -92,4 +92,18 @@ describe('bridge images', () => {
     expect(p.text.length).toBe(60000);
     expect(bridge.parseEvent({ type: 'partial', session: 'a', done: true, seq: 9 })).toMatchObject({ done: true, seq: 9, text: '' });
   });
+
+  it('takes the command list (names checked, sources known) and the model', () => {
+    const c = bridge.parseEvent({ type: 'commands', session: 'a', commands: [
+      { name: 'compact', description: 'Compact the conversation', source: 'builtin' },
+      { name: 'code-review:code-review', description: 'Review', source: 'plugin' },
+      { name: 'bad name; rm -rf', description: 'x', source: 'user' },
+      { name: 'mine', description: 'd'.repeat(500), source: 'weird' },
+    ] });
+    expect(c.commands.map(x => [x.name, x.source, x.description.length])).toEqual([
+      ['compact', 'builtin', 24], ['code-review:code-review', 'plugin', 6], ['mine', 'builtin', 200],
+    ]);
+    expect(bridge.parseEvent({ type: 'model', session: 'a', model: 'claude-opus-5-5', effort: 'high' })).toMatchObject({ model: 'claude-opus-5-5', effort: 'high' });
+    expect(bridge.parseEvent({ type: 'model', session: 'a' })).toBeNull();
+  });
 });

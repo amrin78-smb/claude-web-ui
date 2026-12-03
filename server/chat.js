@@ -196,6 +196,9 @@ class ChatModel {
         };
         const patch = patchOf(row.toolUseResult);
         if (patch) item.patch = patch;
+        // TaskCreate's result names the task's id, which later TaskUpdates use.
+        const task = row.toolUseResult && row.toolUseResult.task;
+        if (task && (typeof task.id === 'string' || typeof task.id === 'number')) item.taskId = String(task.id);
         this._put(item);
       }
       return;

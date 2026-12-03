@@ -123,7 +123,13 @@ not all of them at once.
   sends), a ■ button stops Claude, and the 📎 attaches files. Paste, drop or
   pick a picture and it waits in the box as a thumbnail, then goes with your
   message as a real image Claude can see (not a file path it has to open) —
-  in the terminal view too. When Claude asks a
+  in the terminal view too. Type **/** for the session's commands (built-ins,
+  your skills, plugins), filtered as you type; ↑/↓ and Tab pick one, and a
+  command that opens a menu (`/config`, `/model`, …) switches to the terminal
+  for it. A slim bar on top shows the model, effort, how full the context is
+  and the cost, with **Compact** and **Clear** buttons. When Claude keeps a
+  task list, it shows as a checklist pinned at the top of the chat instead of
+  a line per update. When Claude asks a
   question, its options appear as buttons you can tap; a plan to review or
   anything else interactive gets an **Open terminal** button, and the view
   comes back to chat by itself once it's answered. Switch between **Chat** and

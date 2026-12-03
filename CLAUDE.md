@@ -233,6 +233,27 @@ is for whoever (human or Claude) is editing the code.
 
     The terminal stays mounted and laid out under the chat (`covered`), so the
     pty keeps its real size; it just doesn't take focus.
+
+    The "/" menu comes from the mod: `$.command.list()` at session start,
+    posted as `commands`, kept on the session (not in `_wire`, it's ~200
+    entries) and served by `{type:'commands'}`. The header's model/effort come
+    from the mod too (`model` events: classic SessionStart's `model`, then each
+    main-loop `turn.step`'s model/effort when they change). The header only
+    *shows* them, deliberately: `/model` and `/effort` in Claude Code save a
+    new default for future sessions, and `/model` saves it to the **account**
+    (the model catalog's `state.model`, `selection_source: user_setting`), so it
+    follows the user to every machine — a dropdown here would be a global
+    change dressed as a local one. Found the hard way: testing `/model sonnet`
+    switched the account default; `/model default` interactively put it back.
+    Never send `/model` or `/effort` from tests.
+
+    The task checklist is derived on the page from the tool calls already in
+    the chat (`taskList()`): TaskCreate/TaskUpdate (TaskCreate's id comes from
+    `toolUseResult.task.id`, which chat.js keeps as `taskId`) or the older
+    TodoWrite, whose every call is the whole list. Those calls are hidden from
+    the flow. Claude Code 2.1.335 offers none of these tools in a session, so
+    in practice it shows for older conversations and any version that brings
+    them back.
   - `remoteAccess.js` — remote use through a Cloudflare Tunnel + Access. The
     server still only listens on 127.0.0.1, but a tunnelled request is a
     loopback connection too, so "connected to 127.0.0.1" stopped meaning "came

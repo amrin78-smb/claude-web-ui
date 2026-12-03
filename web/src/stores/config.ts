@@ -32,14 +32,23 @@ const DEFAULT: Config = {
 };
 
 export const config = writable<Config>({ ...DEFAULT });
+// False until the server's config has arrived. Anything that acts on a
+// setting by itself (auto-resume) waits for this: before it, `config` holds
+// the defaults, not the user's choices.
+export const configLoaded = writable(false);
 
 conn.on((m) => {
   if (m.type === 'config') {
+    configLoaded.set(true);
     config.update((c) => ({
       ...c,
       repoUrl: m.repoUrl ?? c.repoUrl,
       branch: m.branch ?? c.branch,
       autoSync: !!m.autoSync,
+      // Read back like the rest: left out, the page kept its default (on)
+      // and every save from the page (adding a recent folder, say) wrote
+      // that back, so turning auto-resume off never stuck.
+      autoResume: m.autoResume !== false,
       recents: m.recents ?? c.recents,
       pinned: m.pinned ?? c.pinned,
       syncWorkDir: m.syncWorkDir ?? c.syncWorkDir,

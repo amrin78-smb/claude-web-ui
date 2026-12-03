@@ -11,7 +11,7 @@
   import { conn } from '../lib/connection';
   import { fontSize } from '../stores/theme';
   import { toast } from '../stores/ui';
-  import { config } from '../stores/config';
+  import { config, configLoaded } from '../stores/config';
   import { resumeSession, restartSession, type Session } from '../stores/sessions';
   import Icon from './Icon.svelte';
 
@@ -48,7 +48,8 @@
   // at.
   $effect(() => {
     if (!active) { autoStartedFor = ''; autoStarting = false; return; }
-    if (!$config.autoResume) return;
+    // Not before the real settings are in: the defaults say "on".
+    if (!$configLoaded || !$config.autoResume) return;
     if (session.status !== 'stopped') { autoStarting = false; return; }
     if (autoStartedFor === session.id) return;   // already handled this opening
     autoStartedFor = session.id;

@@ -461,6 +461,15 @@ describe('SessionManager', () => {
       });
     });
 
+    it('reports the model and effort, and keeps the command list for the "/" menu', () => {
+      const { id } = bridged();
+      sessions.bridgeEvent(id, { type: 'model', model: 'claude-opus-5-5', effort: 'high' });
+      sessions.bridgeEvent(id, { type: 'commands', commands: [{ name: 'compact', description: 'd', source: 'builtin' }] });
+      expect(sessions.list()[0]).toMatchObject({ model: 'claude-opus-5-5', effort: 'high' });
+      expect(sessions.commands(id)).toEqual([{ name: 'compact', description: 'd', source: 'builtin' }]);
+      expect(sessions.commands('nope')).toEqual([]);
+    });
+
     it('ignores events for unknown or stopped sessions', () => {
       const { pty, id } = bridged();
       expect(sessions.bridgeEvent('nope', { type: 'turn.start' })).toBe(false);

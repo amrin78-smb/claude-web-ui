@@ -39,6 +39,9 @@ export type Session = {
   } | null;
   // The session has a transcript the chat view can show.
   chat?: boolean;
+  // The model and effort the session's last step ran at (from the mod).
+  model?: string | null;
+  effort?: string | null;
   context?: { tokens?: number; window: number; percent?: number } | null;
   cost?: number | null;
   // Pictures the session's tools returned (bytes at /api/sessions/:id/images/:img).

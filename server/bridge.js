@@ -68,7 +68,8 @@ function launchFor(sessionId, env = process.env) {
   };
 }
 
-const TYPES = new Set(['start', 'turn.start', 'turn.complete', 'measure', 'ask', 'answered', 'end', 'image', 'transcript', 'partial']);
+const TYPES = new Set(['start', 'turn.start', 'turn.complete', 'measure', 'ask', 'answered', 'end', 'image', 'transcript', 'partial', 'commands', 'model']);
+const COMMAND_SOURCES = new Set(['builtin', 'plugin', 'user', 'mcp']);
 const ASK_KINDS = new Set(['question', 'plan', 'permission']);
 const PARTIAL_MAX = 60000;
 
@@ -125,6 +126,15 @@ function parseEvent(body) {
         .filter(r => r && typeof r === 'object' && num(r.percentUsed) !== undefined)
         .map(r => ({ kind: str(r.kind, 40), percentUsed: num(r.percentUsed), resetsAt: str(r.resetsAt, 40) || null }));
     }
+  } else if (type === 'commands') {
+    if (!Array.isArray(body.commands)) return null;
+    ev.commands = body.commands.slice(0, 600)
+      .filter(c => c && typeof c.name === 'string' && /^[\w:.\-]{1,80}$/.test(c.name))
+      .map(c => ({ name: c.name, description: str(c.description, 200), source: COMMAND_SOURCES.has(c.source) ? c.source : 'builtin' }));
+  } else if (type === 'model') {
+    ev.model = str(body.model, 80);
+    ev.effort = str(body.effort, 20);
+    if (!ev.model) return null;
   } else if (type === 'transcript') {
     // Validated again where it is used (chat.validTranscriptPath): a path
     // inside the CLI's own projects folder, ending .jsonl.

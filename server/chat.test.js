@@ -101,6 +101,13 @@ describe('ChatModel', () => {
     expect(m.items.map(i => i.kind)).toEqual(['user']);
   });
 
+  it('remembers the id TaskCreate gave a task, for the checklist', () => {
+    const { m } = model();
+    m.apply(assistant('a1', [{ type: 'tool_use', id: 't1', name: 'TaskCreate', input: { subject: 'Write tests', activeForm: 'Writing tests' } }]));
+    m.apply(user('u1', [{ type: 'tool_result', tool_use_id: 't1', content: 'Task #7 created' }], { toolUseResult: { task: { id: '7', subject: 'Write tests' } } }));
+    expect(m.byId.get('t1')).toMatchObject({ name: 'TaskCreate', taskId: '7' });
+  });
+
   it('clips long tool output, keeping the end where errors are', () => {
     const { m } = model();
     m.apply(assistant('a1', [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'build' } }]));

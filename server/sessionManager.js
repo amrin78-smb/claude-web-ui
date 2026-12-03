@@ -47,7 +47,7 @@ function oneLine(text) {
 // describes one Claude process, and the next one reports afresh (or never, on
 // a CLI without mods — which leaves the output timer in charge, as before).
 function blankBridge() {
-  return { bridged: false, activity: null, waiting: null, context: null, cost: null, partial: '', _partialSeq: 0 };
+  return { bridged: false, activity: null, waiting: null, context: null, cost: null, partial: '', _partialSeq: 0, model: null, effort: null };
 }
 
 // Pictures tool calls handed Claude (screenshots, mostly), newest last. Kept in
@@ -111,6 +111,7 @@ class SessionManager extends EventEmitter {
       context: s.context || null, cost: s.cost ?? null,
       images: (s.images || []).map(imageMeta),
       chat: !!s.transcript,
+      model: s.model || null, effort: s.effort || null,
     };
   }
 
@@ -193,6 +194,13 @@ class SessionManager extends EventEmitter {
       if (!any) { clearInterval(this._chatTimer); this._chatTimer = null; }
     }, CHAT_POLL_MS);
     if (this._chatTimer.unref) this._chatTimer.unref();
+  }
+
+  // The slash commands the session's CLI offers (from the mod), for the
+  // chat's "/" list. Empty until the CLI has reported.
+  commands(id) {
+    const s = this.sessions.get(id);
+    return (s && s.commands) || [];
   }
 
   // Everything a page needs to draw a session's chat from scratch. A stopped
@@ -368,6 +376,15 @@ class SessionManager extends EventEmitter {
       }
       case 'transcript':
         this.setTranscript(s, ev.path);
+        break;
+      case 'commands':
+        // Kept across a respawn: the same folder offers the same commands,
+        // and the new process sends its own list soon enough.
+        s.commands = ev.commands;
+        return true;
+      case 'model':
+        s.model = ev.model;
+        if (ev.effort) s.effort = ev.effort;
         break;
       case 'partial':
         if (ev.done) {

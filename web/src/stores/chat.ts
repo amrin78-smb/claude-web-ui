@@ -18,6 +18,7 @@ export type ChatItem = {
   status?: 'running' | 'ok' | 'error';
   output?: string;
   patch?: PatchHunk[];
+  taskId?: string;
   // notice
   level?: 'info' | 'meta' | 'recap' | 'error';
 };
@@ -175,4 +176,71 @@ export function patchStats(p?: PatchHunk[]): { add: number; del: number } | null
     else if (l.startsWith('-')) del++;
   }
   return { add, del };
+}
+
+// ---- slash commands: the session's own list, from the bridge mod ----
+
+export type SlashCommand = { name: string; description: string; source: string };
+export const commands = writable<Record<string, SlashCommand[]>>({});
+
+export function requestCommands(id: string) {
+  if (id) conn.send({ type: 'commands', id });
+}
+conn.on((m) => {
+  if (m.type === 'commands') commands.update((all) => ({ ...all, [m.id]: m.commands || [] }));
+});
+
+// Commands that open a full-screen menu or picker in the terminal: after
+// sending one, the terminal is shown so it can be used.
+const INTERACTIVE = new Set([
+  'config', 'settings', 'model', 'resume', 'permissions', 'agents', 'mcp', 'plugin', 'plugins',
+  'hooks', 'memory', 'login', 'logout', 'theme', 'status', 'help', 'doctor', 'ide', 'export',
+  'rewind', 'output-style', 'statusline', 'terminal-setup', 'install-github-app', 'usage', 'context', 'cost',
+]);
+export function isInteractiveCommand(text: string): boolean {
+  const m = /^\/([\w:.-]+)\s*$/.exec(text.trim());
+  return !!m && INTERACTIVE.has(m[1]);
+}
+
+// ---- the task list Claude keeps (TaskCreate/TaskUpdate, or the older TodoWrite) ----
+
+export type Task = { id: string; text: string; active?: string; status: 'pending' | 'in_progress' | 'completed' };
+export const TASK_TOOLS = new Set(['TaskCreate', 'TaskUpdate', 'TodoWrite', 'TaskList', 'TaskGet']);
+
+export function taskList(items: ChatItem[]): Task[] {
+  let tasks = new Map<string, Task>();
+  let n = 0;
+  for (const it of items) {
+    if (it.kind !== 'tool' || !it.name || !TASK_TOOLS.has(it.name)) continue;
+    const i = it.input ?? {};
+    if (it.name === 'TodoWrite' && Array.isArray(i.todos)) {
+      // Each TodoWrite is the whole list.
+      tasks = new Map();
+      i.todos.forEach((t: any, k: number) => tasks.set(String(k), {
+        id: String(k), text: String(t.content ?? ''), active: t.activeForm, status: t.status ?? 'pending',
+      }));
+    } else if (it.name === 'TaskCreate' && it.status !== 'error') {
+      const id = it.taskId ?? `new${++n}`;
+      tasks.set(id, { id, text: String(i.subject ?? i.description ?? ''), active: i.activeForm, status: 'pending' });
+    } else if (it.name === 'TaskUpdate' && i.taskId != null) {
+      const t = tasks.get(String(i.taskId));
+      if (!t) continue;
+      if (i.status === 'deleted') { tasks.delete(t.id); continue; }
+      tasks.set(t.id, {
+        ...t,
+        status: i.status === 'in_progress' || i.status === 'completed' || i.status === 'pending' ? i.status : t.status,
+        text: i.subject ? String(i.subject) : t.text,
+        active: i.activeForm ?? t.active,
+      });
+    }
+  }
+  return [...tasks.values()];
+}
+
+// "claude-opus-5-5" -> "Opus 5.5"; anything else as it is.
+export function modelLabel(id: string | null | undefined): string {
+  if (!id) return '';
+  const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id);
+  if (!m) return id;
+  return m[1][0].toUpperCase() + m[1].slice(1) + ' ' + m[2] + (m[3] ? '.' + m[3] : '');
 }

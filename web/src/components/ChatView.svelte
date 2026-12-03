@@ -9,7 +9,11 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import { renderMarkdown, renderMarkdownLive } from '../lib/markdown';
-  import { chats, requestChat, sendChat, sendKeys, peekTerminal, viewMode, incomingFiles, type ChatItem, type Attachment } from '../stores/chat';
+  import {
+    chats, requestChat, sendChat, sendKeys, peekTerminal, viewMode, incomingFiles,
+    commands, requestCommands, isInteractiveCommand, taskList, TASK_TOOLS, modelLabel,
+    type ChatItem, type Attachment,
+  } from '../stores/chat';
   import { activityOf, type Session } from '../stores/sessions';
   import { imageUrl, viewing } from '../stores/images';
   import { toast } from '../stores/ui';
@@ -28,6 +32,23 @@
   $effect(() => {
     if (!$chats[session.id]?.loaded) requestChat(session.id);
   });
+
+  // Task-list tool calls become the checklist card, not lines in the flow.
+  const shown = $derived(items.filter((it) => !(it.kind === 'tool' && it.name && TASK_TOOLS.has(it.name))));
+  const tasks = $derived(taskList(items));
+  const tasksDone = $derived(tasks.filter((t) => t.status === 'completed').length);
+  let tasksOpen = $state(true);
+  // A finished list folds itself away; a new one opens again.
+  $effect(() => { tasksOpen = tasks.length > 0 && tasksDone < tasks.length; });
+
+  // ---- header: model, effort, context, and the two commands people reach for ----
+  const contextPct = $derived(session.context?.percent ?? null);
+  function compact() { if (live) sendChat(session.id, '/compact'); }
+  function clearChat() {
+    if (!live) return;
+    if (!confirm('Start a new conversation in this session? Claude forgets this one (it stays saved and can be resumed).')) return;
+    sendChat(session.id, '/clear');
+  }
 
   // ---- scrolling: follow the bottom unless the reader scrolled up ----
   let scroller: HTMLDivElement;
@@ -80,13 +101,44 @@
     const files = pending[session.id] ?? [];
     if ((!t && !files.length) || !live) return;
     sendChat(session.id, t, files);
+    // A command that opens a menu is used in the terminal.
+    if (!files.length && isInteractiveCommand(t)) setTimeout(() => peekTerminal.set(true), 400);
     pending = { ...pending, [session.id]: [] };
     text = '';
     stuck = true;
     tick().then(() => { grow(); toBottom(true); });
   }
 
+  // ---- "/" menu: the session's own commands, filtered as you type ----
+  const slashQuery = $derived(/^\/[^\s]*$/.test(text) && live ? text.slice(1).toLowerCase() : null);
+  const slashAll = $derived($commands[session.id] ?? []);
+  const slashMatches = $derived.by(() => {
+    if (slashQuery === null) return [];
+    const q = slashQuery;
+    const starts = slashAll.filter((c) => c.name.toLowerCase().startsWith(q));
+    const contains = slashAll.filter((c) => !c.name.toLowerCase().startsWith(q) && (c.name.toLowerCase().includes(q) || (q.length > 2 && c.description.toLowerCase().includes(q))));
+    return [...starts, ...contains].slice(0, 8);
+  });
+  let slashSel = $state(0);
+  let slashClosed = $state(false);
+  $effect(() => { slashQuery; slashSel = 0; slashClosed = false; });
+  // Ask for the list the first time "/" is typed (and again per session).
+  $effect(() => { if (slashQuery !== null && !$commands[session.id]) requestCommands(session.id); });
+  const slashOpen = $derived(slashMatches.length > 0 && !slashClosed);
+  function pickSlash(name: string) {
+    text = '/' + name + ' ';
+    box?.focus();
+  }
+
   function onKey(e: KeyboardEvent) {
+    if (slashOpen) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); slashSel = (slashSel + 1) % slashMatches.length; return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); slashSel = (slashSel - 1 + slashMatches.length) % slashMatches.length; return; }
+      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && slashMatches[slashSel] && '/' + slashMatches[slashSel].name !== text.trim())) {
+        e.preventDefault(); pickSlash(slashMatches[slashSel].name); return;
+      }
+      if (e.key === 'Escape') { e.preventDefault(); slashClosed = true; return; }
+    }
     // On a phone keyboard Enter is a new line; the send button sends.
     if (e.key === 'Enter' && !e.shiftKey && !coarse && !e.isComposing) {
       e.preventDefault();
@@ -176,7 +228,47 @@
 </script>
 
 <div class="chat">
+  {#if session.model || contextPct !== null || live}
+    <div class="chathead">
+      <div class="meta">
+        {#if session.model}<span class="model" title={session.model}>{modelLabel(session.model)}</span>{/if}
+        {#if session.effort}<span class="dim">{session.effort} effort</span>{/if}
+        {#if contextPct !== null}
+          <span class="ctx" class:warn={contextPct >= 60} class:hot={contextPct >= 80} title="How full the context window is">
+            <span class="ctxbar"><span style="width: {Math.min(100, contextPct)}%"></span></span>{Math.round(contextPct)}% context
+          </span>
+        {/if}
+        {#if session.cost != null}<span class="dim" title="Estimated cost of this conversation">${session.cost.toFixed(2)}</span>{/if}
+      </div>
+      <div class="acts">
+        <button class="ghost" onclick={compact} disabled={!live} title="Summarize the conversation so far to free up context (/compact)">Compact</button>
+        <button class="ghost" onclick={clearChat} disabled={!live} title="Start a new conversation (/clear)">Clear</button>
+        <button class="ghost" onclick={() => peekTerminal.set(true)} title="Model, effort and other settings are in the terminal (/model, /effort, /config)"><Icon name="terminal" size={13} /></button>
+      </div>
+    </div>
+  {/if}
   <div class="scroll" bind:this={scroller} onscroll={onScroll}>
+    {#if tasks.length}
+      <div class="tasks-wrap">
+        <div class="tasks">
+          <button class="tasks-head" onclick={() => (tasksOpen = !tasksOpen)} aria-expanded={tasksOpen}>
+            <span class="tbar"><span style="width: {(tasksDone / tasks.length) * 100}%"></span></span>
+            <span>{tasksDone === tasks.length ? 'All done' : 'Tasks'} · {tasksDone} of {tasks.length}</span>
+            <span class="chev" class:open={tasksOpen}><Icon name="chevron-right" size={12} /></span>
+          </button>
+          {#if tasksOpen}
+            <ul>
+              {#each tasks as t (t.id)}
+                <li class={t.status}>
+                  <span class="tick">{#if t.status === 'completed'}<Icon name="check" size={11} />{/if}</span>
+                  <span class="ttext">{t.status === 'in_progress' && t.active ? t.active : t.text}</span>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
+      </div>
+    {/if}
     <div class="col">
       {#if chat && !chat.available && !items.length}
         <div class="empty">
@@ -192,7 +284,7 @@
         </div>
       {/if}
 
-      {#each items as item, i (item.id)}
+      {#each shown as item, i (item.id)}
         {#if item.kind === 'user'}
           <div class="msg user">
             {#if item.images?.length}
@@ -215,7 +307,7 @@
         {:else if item.kind === 'assistant'}
           <div class="msg assistant md">{@html renderMarkdown(item.text ?? '')}</div>
         {:else if item.kind === 'tool'}
-          <div class="toolrow" class:first={!isTool(items[i - 1] ?? item) || i === 0}>
+          <div class="toolrow" class:first={!isTool(shown[i - 1] ?? item) || i === 0}>
             <ChatTool {item} sessionId={session.id} />
           </div>
         {:else if item.kind === 'command'}
@@ -288,6 +380,18 @@
   {/if}
 
   <div class="composer">
+    {#if slashOpen}
+      <div class="slash" role="listbox" aria-label="Commands">
+        {#each slashMatches as c, ci (c.name)}
+          <button class="sl" class:sel={ci === slashSel} role="option" aria-selected={ci === slashSel}
+            onmousedown={(e) => { e.preventDefault(); pickSlash(c.name); }} onmouseenter={() => (slashSel = ci)}>
+            <span class="sn">/{c.name}</span>
+            <span class="sd">{c.description}</span>
+            {#if c.source !== 'builtin'}<span class="ss">{c.source}</span>{/if}
+          </button>
+        {/each}
+      </div>
+    {/if}
     {#if attachments.length}
       <div class="attach-row">
         {#each attachments as a (a.id)}
@@ -442,6 +546,49 @@
   }
   .send:disabled { background: var(--panel-2); border-color: var(--border); color: var(--muted); }
   .send.stop { background: var(--text); border-color: var(--text); color: var(--bg); }
+  .chathead {
+    flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 5px 14px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted);
+    background: var(--bg); min-height: 34px;
+  }
+  .meta { display: flex; align-items: center; gap: 12px; min-width: 0; overflow: hidden; white-space: nowrap; }
+  .model { color: var(--text); font-weight: 600; }
+  .ctx { display: inline-flex; align-items: center; gap: 6px; }
+  .ctxbar { width: 46px; height: 4px; border-radius: 2px; background: var(--panel-2); overflow: hidden; display: inline-block; }
+  .ctxbar span { display: block; height: 100%; background: var(--ok); }
+  .ctx.warn .ctxbar span { background: var(--warn); }
+  .ctx.hot .ctxbar span { background: var(--danger); }
+  .ctx.hot { color: var(--danger); }
+  .acts { display: flex; gap: 4px; flex: none; }
+  .acts button { padding: 3px 9px; font-size: 12px; display: inline-flex; align-items: center; }
+  @media (max-width: 760px) { .meta .dim { display: none; } }
+
+  .tasks-wrap { position: sticky; top: 0; z-index: 2; padding: 8px 20px 0; background: linear-gradient(var(--bg) 70%, transparent); }
+  .tasks { max-width: 820px; margin: 0 auto; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); box-shadow: 0 2px 10px rgba(0,0,0,.12); }
+  .tasks-head { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; background: transparent; padding: 8px 12px; font-size: 13px; color: var(--text); text-align: left; }
+  .tbar { width: 60px; height: 5px; border-radius: 3px; background: var(--panel-2); overflow: hidden; flex: none; }
+  .tbar span { display: block; height: 100%; background: var(--ok); transition: width var(--dur-med) var(--ease); }
+  .tasks-head .chev { margin-left: auto; display: inline-flex; opacity: .6; transition: transform var(--dur-fast) var(--ease); }
+  .tasks-head .chev.open { transform: rotate(90deg); }
+  .tasks ul { list-style: none; margin: 0; padding: 0 12px 10px; max-height: 32vh; overflow-y: auto; }
+  .tasks li { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; padding: 3px 0; }
+  .tasks .tick { width: 14px; height: 14px; border-radius: 4px; border: 1.5px solid var(--border); flex: none; margin-top: 2px; display: inline-flex; align-items: center; justify-content: center; }
+  .tasks li.completed .tick { background: var(--ok); border-color: var(--ok); color: #fff; }
+  .tasks li.completed .ttext { color: var(--muted); text-decoration: line-through; }
+  .tasks li.in_progress .tick { border-color: var(--accent); box-shadow: inset 0 0 0 3px var(--panel), inset 0 0 0 7px var(--accent); }
+  .tasks li.in_progress .ttext { color: var(--text); font-weight: 600; }
+  @media (max-width: 760px) { .tasks-wrap { padding: 6px 12px 0; } }
+
+  .slash {
+    max-width: 820px; margin: 0 auto 6px; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 12px; box-shadow: var(--shadow); padding: 4px; max-height: 300px; overflow-y: auto;
+  }
+  .sl { display: flex; align-items: baseline; gap: 10px; width: 100%; border: 0; background: transparent; text-align: left; padding: 7px 10px; border-radius: 8px; min-width: 0; }
+  .sl.sel { background: var(--panel-2); }
+  .sn { font: 13px Consolas, 'Cascadia Code', monospace; color: var(--text); flex: none; }
+  .sd { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+  .ss { font-size: 10.5px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; flex: none; }
+
   .attach-row { max-width: 820px; margin: 0 auto 6px; display: flex; gap: 8px; flex-wrap: wrap; }
   .chip {
     position: relative; display: flex; align-items: center; gap: 6px; height: 64px; padding: 0 26px 0 10px;
