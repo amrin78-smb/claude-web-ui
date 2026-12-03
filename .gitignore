@@ -13,6 +13,9 @@ sessions.json
 server.pid
 # Web Push keys (the private VAPID key) and this machine's subscriptions
 push.json
+# Who connected remotely (accessLog.js): emails and IP addresses
+access.log
+access.log.1
 .claude-web-images/
 .claude-web-files/
 

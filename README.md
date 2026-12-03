@@ -171,6 +171,13 @@ not all of them at once.
   installable app (Chrome/Edge: the install icon in the address bar; iPhone:
   Share → Add to Home Screen), and on a touch screen a key bar adds the keys a
   phone keyboard lacks: Esc, Tab, Shift+Tab, arrows, Ctrl+C and Enter.
+  **Settings → Remote access → Recent remote access** lists who connected
+  remotely (the Access login's email, IP address, country, browser, and how
+  long they stayed) and anything that reached the tunnel without a valid login
+  ("Refused"). Use from the machine itself isn't listed. The log is kept in
+  `access.log` next to the app's settings (1 MB, then rotated once). Logins
+  Cloudflare turned away never reach the machine; see those in Cloudflare
+  Zero Trust → Logs → Access.
 - **📲 Push notifications** — **Settings → Notifications → Turn on push on
   this device**, once per device. Then "Claude needs you" and "Claude
   finished" alerts arrive even with the app closed, including on your phone;

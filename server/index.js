@@ -19,6 +19,7 @@ const bridge = require('./bridge');
 const { loadConfig, saveConfig, normalizeRemote } = require('./config');
 const remoteAccess = require('./remoteAccess');
 const push = require('./push');
+const accessLog = require('./accessLog');
 const { listDir } = require('./fs');
 const { syncRepo, syncAllRepos, gitDiff, scanRepos } = require('./git');
 const { runUpdate, systemdUserUnit } = require('./update');
@@ -56,6 +57,7 @@ const app = express();
 app.use((req, res, next) => {
   remoteAccess.check(req, { port: PORT, cfg: loadConfig() }).then(r => {
     if (r.ok) return next();
+    accessLog.refused(req, r.reason);
     res.status(403).type('text/plain').send(`Forbidden: ${r.reason}.\n`);
   }, next);
 });
@@ -185,10 +187,13 @@ const wss = new WebSocketServer({
   verifyClient: ({ origin, req }, done) => {
     const cfg = loadConfig();
     remoteAccess.check(req, { port: PORT, cfg }).then(r => {
-      if (!r.ok) return done(false, 403);
+      if (!r.ok) { accessLog.refused(req, r.reason); return done(false, 403); }
       if (!r.remote) return done(!origin || ALLOWED_ORIGINS.has(origin), 403);
       const settings = remoteAccess.remoteSettings(cfg);
-      done(origin === settings.origin, 403);
+      if (origin !== settings.origin) { accessLog.refused(req, 'wrong origin'); return done(false, 403); }
+      // Remembered for the 'connection' handler, which logs the visit.
+      req.remoteAccess = r;
+      done(true);
     }, () => done(false, 500));
   },
 });
@@ -249,7 +254,9 @@ function broadcastConfig() {
 }
 
 // ---- WebSocket: each connection is a subscriber to sessionManager --------
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, req) => {
+  // A remote page: log who, from where, and for how long (accessLog.js).
+  const accessId = req && req.remoteAccess ? accessLog.connect(req, req.remoteAccess.email) : null;
   function send(obj) {
     if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(obj));
   }
@@ -319,6 +326,11 @@ wss.on('connection', (ws) => {
         if (snap) send({ type: 'chat', id: msg.id, reset: true, items: snap.items, removed: [], partial: snap.partial, available: snap.available });
         break;
       }
+
+      case 'accesslog':
+        // Settings -> Remote access -> Recent access.
+        send({ type: 'accesslog', entries: accessLog.recent(100) });
+        break;
 
       case 'chatsend':
         // A message from the chat box, typed into the real prompt.
@@ -641,6 +653,7 @@ wss.on('connection', (ws) => {
 
   // On disconnect, just unsubscribe — DO NOT kill sessions (persistence is the point).
   ws.on('close', () => {
+    if (accessId) accessLog.disconnect(accessId);
     sessions.off('data', onData);
     sessions.off('session', onSession);
     sessions.off('closed', onClosed);

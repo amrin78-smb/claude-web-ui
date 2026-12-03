@@ -369,9 +369,42 @@
 
   let unsubUpdateMsg: (() => void) | null = null;
 
+  // ---- recent remote access (server/accessLog.js) ----
+  type AccessEntry = {
+    id: string; kind: 'connect' | 'refused'; start: number; end?: number; cut?: boolean;
+    email?: string; ip: string; country: string; ua: string;
+    reason?: string; count?: number; last?: number; path?: string;
+  };
+  let accessEntries = $state<AccessEntry[] | null>(null);
+  function loadAccess() { conn.send({ type: 'accesslog' }); }
+
+  function browserOf(ua: string): string {
+    if (!ua) return 'unknown browser';
+    const os = /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Windows/.test(ua) ? 'Windows'
+      : /Mac OS/.test(ua) ? 'macOS' : /CrOS/.test(ua) ? 'ChromeOS' : /Linux/.test(ua) ? 'Linux' : '';
+    const br = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome'
+      : /Safari\//.test(ua) ? 'Safari' : /curl|python|Go-http|wget/i.test(ua) ? ua.split(/[\s/]/)[0] : 'browser';
+    return os ? `${br} on ${os}` : br;
+  }
+  function when(ts: number): string {
+    const d = new Date(ts);
+    const today = new Date().toDateString() === d.toDateString();
+    return today ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  function lasted(e: AccessEntry): string {
+    if (!e.end) return 'connected now';
+    if (e.cut) return 'until a restart';
+    const m = Math.round((e.end - e.start) / 60000);
+    return m < 1 ? 'under a minute' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+  }
+
   onMount(() => {
+    loadAccess();
     unsubUpdateMsg = conn.on((m) => {
-      if (m.type === 'updatestart') {
+      if (m.type === 'accesslog') {
+        accessEntries = m.entries ?? [];
+      } else if (m.type === 'updatestart') {
         updateLog = '';
         updateMessage = '';
         updatePhase = 'running';
@@ -742,6 +775,42 @@
               <strong>You're using this page remotely:</strong> a wrong value here locks this page
               out until you fix it from the machine itself.
             {/if}
+          </div>
+        </div>
+
+        <div class="field">
+          <div class="access-head">
+            <span class="label-like">Recent remote access</span>
+            <button type="button" class="ghost" onclick={loadAccess}>Refresh</button>
+          </div>
+          {#if accessEntries === null}
+            <div class="hint">Loading…</div>
+          {:else if accessEntries.length === 0}
+            <div class="hint">No remote visits yet. Use from this machine isn't listed.</div>
+          {:else}
+            <ul class="access">
+              {#each accessEntries as e (e.id)}
+                <li class:refused={e.kind === 'refused'}>
+                  <div class="a-main">
+                    {#if e.kind === 'refused'}
+                      <strong>Refused</strong> — {e.reason}{#if (e.count ?? 1) > 1}&nbsp;(×{e.count}){/if}
+                    {:else}
+                      <strong>{e.email || 'unknown login'}</strong>
+                    {/if}
+                  </div>
+                  <div class="a-meta">
+                    {when(e.start)}{#if e.kind === 'connect'} · {lasted(e)}{/if}
+                    · {e.ip || 'unknown IP'}{#if e.country}&nbsp;({e.country}){/if}
+                    · <span title={e.ua}>{browserOf(e.ua)}</span>
+                  </div>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          <div class="hint">
+            Logins Cloudflare turned away never reach this machine; see them in Cloudflare Zero Trust
+            under Logs → Access. A "Refused" line here means something reached the tunnel without a
+            valid login.
           </div>
         </div>
       </section>
@@ -1427,4 +1496,15 @@
     white-space: pre-wrap;
     word-break: break-all;
   }
+  .access-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+  .access-head .label-like { font-size: 12px; color: var(--muted); }
+  .access-head button { padding: 3px 10px; font-size: 12px; }
+  .access {
+    list-style: none; margin: 0 0 6px; padding: 0; max-height: 260px; overflow-y: auto;
+    border: 1px solid var(--border); border-radius: 8px;
+  }
+  .access li { padding: 7px 10px; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+  .access li:last-child { border-bottom: 0; }
+  .access li.refused .a-main { color: var(--danger); }
+  .a-meta { color: var(--muted); font-size: 11.5px; margin-top: 2px; word-break: break-word; }
 </style>

@@ -241,6 +241,18 @@ is for whoever (human or Claude) is editing the code.
     `config.json` `remote: {hostname, teamDomain, aud}` (Settings → Remote access).
     The bridge mod posts to 127.0.0.1, so it is always local.
 
+    `accessLog.js` records remote use: one entry per remote *ws connection*
+    (open to close; every HTTP request would be a page of asset fetches), with
+    the JWT's email and Cloudflare's `cf-connecting-ip`/`cf-ipcountry` (display
+    only, never used to decide anything), plus every refusal (same IP+reason
+    within 10 min just bumps a count). `verifyClient` hangs its result on
+    `req.remoteAccess`; ws hands the same `req` to `'connection'`, which is how
+    the visit gets its email. In memory (newest 200) and appended to
+    STATE_DIR/`access.log` (mode 600, gitignored, rotated to `.1` past 1 MB);
+    each connection is two lines (open, then `{id, end}`), merged by id on load,
+    and one left open by a restart shows "until a restart". Settings reads it
+    with `{type:'accesslog'}`. Local use is not logged.
+
     PWA: `web/public/manifest.webmanifest` + `sw.js` (caches nothing — the page
     is a live view, and index.html is no-store). The manifest `<link>` has
     `crossorigin="use-credentials"`: without it the browser fetches the manifest
