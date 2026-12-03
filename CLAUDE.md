@@ -254,6 +254,20 @@ is for whoever (human or Claude) is editing the code.
     the flow. Claude Code 2.1.335 offers none of these tools in a session, so
     in practice it shows for older conversations and any version that brings
     them back.
+  - `checkpoints.js` — per-turn snapshots and rewind (the file's header has
+    the details). Shadow git repo per folder in STATE_DIR/`checkpoints/`
+    (gitignored — in a dev checkout STATE_DIR is the repo), driven with
+    GIT_DIR/GIT_WORK_TREE so the user's repo is never touched. `/api/bridge`
+    holds its reply to `turn.start` until the snapshot is written (15 s cap),
+    and the mod awaits that reply, so Claude can't edit before it exists.
+    Checkpoints are **not** labelled with their message: Claude Code may write
+    the prompt row to the transcript after `turn.start`, so "the latest user
+    item" at that moment was the *previous* message — the page matches by time
+    instead (first turn checkpoint at/after the message, before the next).
+    Rewind is refused while the session is working or waiting, deletes only
+    regular files/symlinks that were added since, and snapshots first so it
+    can be undone. Nested repos are excluded from snapshots: one with no
+    commits makes `git add` fail outright.
   - `remoteAccess.js` — remote use through a Cloudflare Tunnel + Access. The
     server still only listens on 127.0.0.1, but a tunnelled request is a
     loopback connection too, so "connected to 127.0.0.1" stopped meaning "came

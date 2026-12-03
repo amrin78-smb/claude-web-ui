@@ -115,7 +115,14 @@ app.post('/api/bridge', (req, res) => {
   if (!bridge.authorized(req.get('x-claude-web-ui-token'))) return res.status(403).end();
   const ev = bridge.parseEvent(req.body);
   if (!ev) return res.status(400).end();
-  res.json({ ok: sessions.bridgeEvent(ev.session, ev) });
+  const ok = sessions.bridgeEvent(ev.session, ev);
+  // A turn is starting: snapshot the folder before Claude can touch it. The
+  // mod awaits this reply, so the turn waits for the checkpoint (15 s at most).
+  if (ok && ev.type === 'turn.start') {
+    const cap = new Promise(r => setTimeout(r, 15000));
+    return Promise.race([sessions.checkpoint(ev.session), cap]).then(() => res.json({ ok }));
+  }
+  res.json({ ok });
 });
 
 // A picture the bridge forwarded (see sessionManager 'image'). Same posture as
@@ -299,6 +306,9 @@ wss.on('connection', (ws, req) => {
   // Chat view (chat.js): new or changed items, and the reply as it streams.
   const onChat = ({ id, reset, items, removed }) => send({ type: 'chat', id, reset, items, removed });
   const onChatPartial = ({ id, text }) => send({ type: 'chatpartial', id, text });
+  // A new checkpoint (or a rewind): the page re-asks for the list.
+  const onCheckpoint = ({ id }) => send({ type: 'checkpointschanged', id });
+  sessions.on('checkpoint', onCheckpoint);
   sessions.on('chat', onChat);
   sessions.on('chatpartial', onChatPartial);
   sessions.on('data', onData);
@@ -356,6 +366,27 @@ wss.on('connection', (ws, req) => {
 
       case 'commands':
         send({ type: 'commands', id: msg.id, commands: sessions.commands(msg.id) });
+        break;
+
+      case 'checkpoints':
+        send({ type: 'checkpoints', id: msg.id, list: await sessions.listCheckpoints(msg.id) });
+        break;
+
+      case 'rewindpreview':
+        try {
+          send({ type: 'rewindpreview', id: msg.id, seq: msg.seq, ...(await sessions.previewRewind(msg.id, msg.seq)) });
+        } catch (err) {
+          send({ type: 'rewindpreview', id: msg.id, seq: msg.seq, error: err.message, files: [] });
+        }
+        break;
+
+      case 'rewind':
+        try {
+          const r = await sessions.rewind(msg.id, msg.seq);
+          send({ type: 'rewound', id: msg.id, seq: msg.seq, ok: true, ...r });
+        } catch (err) {
+          send({ type: 'rewound', id: msg.id, seq: msg.seq, ok: false, message: err.message });
+        }
         break;
 
       case 'accesslog':
@@ -692,6 +723,7 @@ wss.on('connection', (ws, req) => {
     sessions.off('reloaded', onReloaded);
     sessions.off('chat', onChat);
     sessions.off('chatpartial', onChatPartial);
+    sessions.off('checkpoint', onCheckpoint);
   });
 });
 

@@ -244,3 +244,28 @@ export function modelLabel(id: string | null | undefined): string {
   if (!m) return id;
   return m[1][0].toUpperCase() + m[1].slice(1) + ' ' + m[2] + (m[3] ? '.' + m[3] : '');
 }
+
+// ---- checkpoints: a snapshot of the folder as each turn started ----
+
+export type Checkpoint = { seq: number; ts: number; kind: 'turn' | 'rewind'; prompt?: string; item?: string; target?: number };
+export const checkpoints = writable<Record<string, Checkpoint[]>>({});
+export type RewindFile = { path: string; status: 'restore' | 'recreate' | 'delete' };
+export const rewindPreview = writable<{ id: string; seq: number; files: RewindFile[]; error?: string } | null>(null);
+export const rewindResult = writable<{ id: string; seq: number; ok: boolean; message?: string; restored?: number; deleted?: number; undoSeq?: number } | null>(null);
+
+export function requestCheckpoints(id: string) {
+  if (id) conn.send({ type: 'checkpoints', id });
+}
+export function previewRewind(id: string, seq: number) {
+  rewindPreview.set(null);
+  conn.send({ type: 'rewindpreview', id, seq });
+}
+export function rewindTo(id: string, seq: number) {
+  conn.send({ type: 'rewind', id, seq });
+}
+conn.on((m) => {
+  if (m.type === 'checkpoints') checkpoints.update((all) => ({ ...all, [m.id]: m.list || [] }));
+  else if (m.type === 'checkpointschanged') requestCheckpoints(m.id);
+  else if (m.type === 'rewindpreview') rewindPreview.set({ id: m.id, seq: m.seq, files: m.files || [], error: m.error });
+  else if (m.type === 'rewound') rewindResult.set(m);
+});

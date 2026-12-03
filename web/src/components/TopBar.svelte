@@ -227,10 +227,15 @@
     gap: 6px;
   }
   /* Phone width: drop the path and shortcut hint, keep icons, scroll the rest. */
+  /* The buttons must shrink into a scrolling row: as a fixed-width group they
+     made the bar wider than a phone screen, and the browser zoomed the whole
+     app out to fit it (and the PWA kept opening zoomed out). */
   @media (max-width: 760px) {
     .path, .hint, .conn-label, .build { display: none; }
-    .right { overflow-x: auto; min-width: 0; }
-    .topbar { gap: 6px; }
+    .topbar { gap: 6px; min-width: 0; overflow: hidden; }
+    .left { flex: none; }
+    .right { flex: 1 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+    .right::-webkit-scrollbar { display: none; }
   }
   .right .labeled.on {
     color: var(--accent);

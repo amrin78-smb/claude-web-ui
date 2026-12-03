@@ -16,6 +16,8 @@ push.json
 # Who connected remotely (accessLog.js): emails and IP addresses
 access.log
 access.log.1
+# Checkpoint snapshots of session folders (checkpoints.js): copies of project files
+checkpoints/
 .claude-web-images/
 .claude-web-files/
 

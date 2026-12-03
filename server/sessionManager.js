@@ -14,6 +14,7 @@ const { spawnClaude, hasClaudeHistory } = require('./claude');
 const { readUsage } = require('./usage');
 const wakeLock = require('./wakeLock');
 const { ChatLog, validTranscriptPath } = require('./chat');
+const checkpoints = require('./checkpoints');
 
 // How often live sessions' transcripts are checked for new rows. Bridge
 // events (a turn ending, a stream finishing) also trigger a read at once.
@@ -194,6 +195,49 @@ class SessionManager extends EventEmitter {
       if (!any) { clearInterval(this._chatTimer); this._chatTimer = null; }
     }, CHAT_POLL_MS);
     if (this._chatTimer.unref) this._chatTimer.unref();
+  }
+
+  // ---- checkpoints (checkpoints.js) ----
+
+  // Snapshot the session's folder as a turn starts. Resolves when it is
+  // safely written (the bridge holds Claude's turn until then); never rejects.
+  // Not labelled with the message that started the turn: the CLI can write
+  // that message to its transcript only after the turn has begun, so "the
+  // latest message" here is often the previous one. The page matches
+  // checkpoints to messages by time instead.
+  checkpoint(id) {
+    const s = this.sessions.get(id);
+    if (!s || process.env.CLAUDE_WEB_UI_NO_CHECKPOINTS === '1') return Promise.resolve(null);
+    return checkpoints.snapshot(s.cwd, s.id, { kind: 'turn' })
+      .then(r => {
+        if (r) this.emit('checkpoint', { id: s.id });
+        return r;
+      })
+      .catch(err => { console.error(`  checkpoint failed for ${s.cwd}: ${err.message}`); return null; });
+  }
+
+  listCheckpoints(id) {
+    const s = this.sessions.get(id);
+    return s ? checkpoints.list(s.cwd, s.id) : Promise.resolve([]);
+  }
+
+  previewRewind(id, seq) {
+    const s = this.sessions.get(id);
+    if (!s) return Promise.reject(new Error('No such session.'));
+    return checkpoints.preview(s.cwd, s.id, seq);
+  }
+
+  // Refused while Claude is working or waiting: the files are moving under us,
+  // and the turn would carry on from a state that no longer exists.
+  async rewind(id, seq) {
+    const s = this.sessions.get(id);
+    if (!s) throw new Error('No such session.');
+    if (s.busy || s.activity === 'working' || s.activity === 'waiting') {
+      throw new Error('Claude is working in this session. Stop it (or wait for it to finish) first.');
+    }
+    const r = await checkpoints.rewind(s.cwd, s.id, seq);
+    this.emit('checkpoint', { id: s.id });
+    return r;
   }
 
   // The slash commands the session's CLI offers (from the mod), for the

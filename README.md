@@ -142,6 +142,18 @@ not all of them at once.
 - **Plan usage** — the bottom of the sidebar shows how much of your 5-hour and
   weekly limits is used, and when each resets. The figures come from Claude's
   own replies in your sessions, so they're current while anything is working.
+- **↺ Checkpoints / rewind** — every time Claude starts working on a message,
+  the app quietly snapshots the session's folder. Under each of your messages
+  in the chat, **↺ Rewind files** puts the files back the way they were before
+  it: a dialog lists exactly what will be restored, brought back or removed,
+  and afterwards **Undo** puts Claude's version back. It's a separate snapshot
+  store kept next to the app's settings, so your own git repo (branches,
+  commits, staging) is never touched, and folders that aren't repos get
+  checkpoints too. Ignored files (`.gitignore`, `node_modules` and the like),
+  nested repos and files over 25 MB are left alone. Claude's conversation
+  isn't rewound, so the message box is prefilled with a note telling Claude.
+  The newest 60 per session are kept. Set `CLAUDE_WEB_UI_NO_CHECKPOINTS=1` to
+  turn it off.
 - **Real terminal** — the full Claude Code TUI, right in the browser.
 - **Persistent sessions** — the running Claude lives on the server, not in the
   browser tab. Reload the page, close the laptop lid, reconnect later — your

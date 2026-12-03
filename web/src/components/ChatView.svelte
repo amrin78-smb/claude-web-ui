@@ -12,6 +12,7 @@
   import {
     chats, requestChat, sendChat, sendKeys, peekTerminal, viewMode, incomingFiles,
     commands, requestCommands, isInteractiveCommand, taskList, TASK_TOOLS, modelLabel,
+    checkpoints, requestCheckpoints, previewRewind, rewindTo, rewindPreview, rewindResult,
     type ChatItem, type Attachment,
   } from '../stores/chat';
   import { activityOf, type Session } from '../stores/sessions';
@@ -40,6 +41,68 @@
   let tasksOpen = $state(true);
   // A finished list folds itself away; a new one opens again.
   $effect(() => { tasksOpen = tasks.length > 0 && tasksDone < tasks.length; });
+
+  // ---- checkpoints: rewind the files to before one of your messages ----
+  $effect(() => { requestCheckpoints(session.id); });
+  const cps = $derived($checkpoints[session.id] ?? []);
+  // Which checkpoint belongs to which of your messages. The CLI may write the
+  // message to its transcript after the turn has started (and the snapshot
+  // been taken), so the label is often missing: then it's matched by time —
+  // the first turn checkpoint after the message was sent and before the next.
+  const cpByItem = $derived.by(() => {
+    const map = new Map<string, (typeof cps)[number]>();
+    const turns = cps.filter((c) => c.kind === 'turn');
+    const used = new Set<number>();
+    for (const c of turns) if (c.item) { map.set(c.item, c); used.add(c.seq); }
+    const users = items.filter((it) => it.kind === 'user');
+    users.forEach((u, i) => {
+      if (map.has(u.id)) return;
+      const next = users[i + 1];
+      const c = turns.find((c) => !used.has(c.seq) && c.ts >= u.ts - 5000 && (!next || c.ts < next.ts));
+      if (c) { map.set(u.id, c); used.add(c.seq); }
+    });
+    return map;
+  });
+  function checkpointFor(itemId: string) {
+    return cpByItem.get(itemId) ?? null;
+  }
+  let rewindAsk = $state<{ seq: number; prompt: string } | null>(null);
+  let rewinding = $state(false);
+  let undoBar = $state<{ seq: number; prompt: string } | null>(null);
+  const preview = $derived(rewindAsk && $rewindPreview && $rewindPreview.id === session.id && $rewindPreview.seq === rewindAsk.seq ? $rewindPreview : null);
+  function askRewind(itemId: string, prompt: string) {
+    const cp = checkpointFor(itemId);
+    if (!cp) return;
+    rewindAsk = { seq: cp.seq, prompt };
+    previewRewind(session.id, cp.seq);
+  }
+  function doRewind() {
+    if (!rewindAsk) return;
+    rewinding = true;
+    rewindTo(session.id, rewindAsk.seq);
+  }
+  $effect(() => {
+    const r = $rewindResult;
+    if (!r || r.id !== session.id) return;
+    rewindResult.set(null);
+    rewinding = false;
+    if (!r.ok) { toast(r.message || 'Rewind failed'); return; }
+    const what = rewindAsk;
+    rewindAsk = null;
+    if (what) {
+      undoBar = { seq: r.undoSeq!, prompt: what.prompt };
+      // Claude doesn't know the files moved: offer a note to tell it.
+      if (!text.trim()) text = `I rewound the files to how they were before my message "${what.prompt.slice(0, 80)}". `;
+      toast(`Files rewound: ${r.restored ?? 0} restored, ${r.deleted ?? 0} removed`);
+    } else {
+      undoBar = null;
+      toast('Rewind undone');
+    }
+  });
+  function undoRewind() {
+    if (!undoBar) return;
+    rewindTo(session.id, undoBar.seq);
+  }
 
   // ---- header: model, effort, context, and the two commands people reach for ----
   const contextPct = $derived(session.context?.percent ?? null);
@@ -227,6 +290,35 @@
   }
 </script>
 
+{#if rewindAsk}
+  <div class="rw-modal" role="dialog" aria-modal="true" aria-label="Rewind files">
+    <div class="rw-card">
+      <h3>Rewind files?</h3>
+      <p>Put this folder's files back the way they were before:</p>
+      <blockquote>{rewindAsk.prompt.slice(0, 200) || '(your message)'}</blockquote>
+      {#if !preview}
+        <p class="dim">Checking what would change…</p>
+      {:else if preview.error}
+        <p class="err">{preview.error}</p>
+      {:else if !preview.files.length}
+        <p class="dim">Nothing has changed since then.</p>
+      {:else}
+        <ul class="rw-files">
+          {#each preview.files.slice(0, 200) as f (f.path)}
+            <li><span class="st {f.status}">{f.status === 'delete' ? 'remove' : f.status === 'recreate' ? 'bring back' : 'restore'}</span> <code>{f.path}</code></li>
+          {/each}
+        </ul>
+        {#if preview.files.length > 200}<p class="dim">…and {preview.files.length - 200} more.</p>{/if}
+      {/if}
+      <p class="dim small">Claude's conversation is not rewound, and git commits made since are kept (only the files change). You can undo this.</p>
+      <div class="rw-actions">
+        <button class="ghost" onclick={() => (rewindAsk = null)} disabled={rewinding}>Cancel</button>
+        <button class="primary" onclick={doRewind} disabled={rewinding || !preview || !!preview.error || !preview.files.length}>{rewinding ? 'Rewinding…' : 'Rewind files'}</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
 <div class="chat">
   {#if session.model || contextPct !== null || live}
     <div class="chathead">
@@ -297,7 +389,13 @@
               </div>
             {/if}
             {#if item.text}<div class="bubble">{item.text}</div>{/if}
-            <div class="when">{fmtTime(item.ts)}</div>
+            <div class="when">
+              {fmtTime(item.ts)}
+              {#if checkpointFor(item.id)}
+                <button class="rw" onclick={() => askRewind(item.id, item.text ?? '')} disabled={working || !!rewindAsk}
+                  title="Put the files back the way they were before this message">↺ Rewind files</button>
+              {/if}
+            </div>
           </div>
         {:else if item.kind === 'queued'}
           <div class="msg user queued">
@@ -380,6 +478,13 @@
   {/if}
 
   <div class="composer">
+    {#if undoBar}
+      <div class="undo-bar">
+        <span>Files rewound to before “{undoBar.prompt.slice(0, 60)}”.</span>
+        <button class="ghost" onclick={undoRewind}>Undo</button>
+        <button class="ghost x2" onclick={() => (undoBar = null)} aria-label="Dismiss"><Icon name="x" size={12} /></button>
+      </div>
+    {/if}
     {#if slashOpen}
       <div class="slash" role="listbox" aria-label="Commands">
         {#each slashMatches as c, ci (c.name)}
@@ -546,6 +651,38 @@
   }
   .send:disabled { background: var(--panel-2); border-color: var(--border); color: var(--muted); }
   .send.stop { background: var(--text); border-color: var(--text); color: var(--bg); }
+  .rw { border: 0; background: transparent; padding: 0 0 0 8px; font-size: 11px; color: var(--muted); }
+  .rw:hover:not(:disabled) { color: var(--accent); }
+  @media (pointer: coarse) { .msg.user .when { opacity: 1; } }
+  .rw-modal {
+    position: absolute; inset: 0; z-index: 8; display: flex; align-items: center; justify-content: center;
+    background: color-mix(in srgb, var(--bg) 70%, transparent); backdrop-filter: blur(2px); padding: 16px;
+  }
+  .rw-card {
+    width: min(560px, 100%); max-height: 90%; overflow: auto; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 12px; box-shadow: var(--shadow); padding: 18px 20px;
+  }
+  .rw-card h3 { margin: 0 0 8px; }
+  .rw-card p { margin: 0 0 10px; font-size: 13.5px; }
+  .rw-card blockquote { margin: 0 0 12px; padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--panel-2); border-radius: 6px; font-size: 13px; white-space: pre-wrap; }
+  .rw-card .dim { color: var(--muted); }
+  .rw-card .small { font-size: 12px; }
+  .rw-card .err { color: var(--danger); }
+  .rw-files { list-style: none; margin: 0 0 10px; padding: 8px 10px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; max-height: 240px; overflow: auto; font-size: 12.5px; }
+  .rw-files li { padding: 2px 0; display: flex; gap: 8px; align-items: baseline; }
+  .rw-files code { word-break: break-all; }
+  .st { flex: none; font-size: 11px; width: 74px; color: var(--accent); }
+  .st.delete { color: var(--danger); }
+  .st.recreate { color: var(--ok); }
+  .rw-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .undo-bar {
+    max-width: 820px; margin: 0 auto 6px; display: flex; align-items: center; gap: 8px; font-size: 12.5px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 6px 8px 6px 12px;
+  }
+  .undo-bar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+  .undo-bar button { padding: 3px 10px; font-size: 12px; }
+  .undo-bar .x2 { padding: 3px 5px; display: inline-flex; }
+
   .chathead {
     flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px;
     padding: 5px 14px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted);
