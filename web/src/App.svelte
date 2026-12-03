@@ -16,7 +16,7 @@
   import KeyBar from './components/KeyBar.svelte';
   import ImageViewer from './components/ImageViewer.svelte';
   import { showImages } from './stores/images';
-  import { viewMode, peekTerminal, toggleView } from './stores/chat';
+  import { viewMode, peekTerminal, toggleView, incomingFiles } from './stores/chat';
   import ChatView from './components/ChatView.svelte';
   import CommandPalette from './components/CommandPalette.svelte';
   import FolderPicker from './components/FolderPicker.svelte';
@@ -103,7 +103,8 @@
         e.preventDefault();
         e.stopPropagation();
         const blob = it.getAsFile();
-        if (blob) sendImage(blob);
+        // With the chat up, the picture waits in the message box like claude.ai's.
+        if (blob) showChat ? incomingFiles.set([blob]) : sendImage(blob);
         return;
       }
     }
@@ -121,7 +122,11 @@
   function onDrop(e: DragEvent) {
     if (!e.dataTransfer?.files.length) return;
     e.preventDefault(); dragDepth = 0;
-    for (const f of e.dataTransfer.files) sendFile(f);
+    if (showChat) { incomingFiles.set(Array.from(e.dataTransfer.files)); return; }
+    for (const f of e.dataTransfer.files) {
+      // A picture dropped on the terminal is attached as an image, too.
+      if (/^image\/(png|jpeg|gif|webp)$/.test(f.type)) sendImage(f); else sendFile(f);
+    }
   }
 </script>
 

@@ -58,6 +58,9 @@ describe('ChatModel', () => {
     expect(stored.map(s => [s.tool, s.img.mediaType])).toEqual([['mcp__playwright__browser_take_screenshot', 'image/png'], ['paste', 'image/png']]);
     expect(m.byId.get('t1')).toMatchObject({ images: ['img1'], output: 'Took a screenshot' });
     expect(m.byId.get('u2')).toMatchObject({ text: 'what is this?', images: ['img2'] });
+    // The CLI's marker for a pasted picture isn't shown: the picture is.
+    m.apply(user('u4', [{ type: 'text', text: '[Image #1] [Image #2] compare these' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: PNG.toString('base64') } }]));
+    expect(m.byId.get('u4').text).toBe('compare these');
     expect(m.byId.get('u3').images).toEqual([]);
   });
 

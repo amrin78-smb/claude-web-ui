@@ -5,7 +5,7 @@
   import { showSettings, showDashboard, showDiff, openFolderPicker, toast } from '../stores/ui';
   import { showImages, toggleImages, activeImages } from '../stores/images';
   import { theme } from '../stores/theme';
-  import { viewMode, peekTerminal } from '../stores/chat';
+  import { viewMode, peekTerminal, incomingFiles } from '../stores/chat';
   import { build } from '../stores/build';
   import StatusDot from './StatusDot.svelte';
   import Icon from './Icon.svelte';
@@ -59,6 +59,8 @@
   async function onImagePick(e: Event) {
     const input = e.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
+    // With the chat up, it waits in the message box.
+    if (file && $viewMode === 'chat' && !$peekTerminal) { incomingFiles.set([file]); input.value = ''; return; }
     if (file) {
       const data = await readAsBase64(file);
       const ext = file.type.split('/')[1] || 'png';
@@ -76,6 +78,7 @@
   async function onFilePick(e: Event) {
     const input = e.currentTarget as HTMLInputElement;
     const files = Array.from(input.files ?? []);
+    if (files.length && $viewMode === 'chat' && !$peekTerminal) { incomingFiles.set(files); input.value = ''; return; }
     for (const file of files) {
       const data = await readAsBase64(file);
       conn.send({ type: 'file', id: $activeId, name: file.name, data });

@@ -396,6 +396,24 @@ describe('SessionManager', () => {
       expect(sessions.sendPrompt(id, '   ')).toBe(false);
     });
 
+    it('pastes each picture on its own (so the CLI attaches it), then the message naming files, then Enter', () => {
+      vi.useFakeTimers();
+      const { pty, id } = bridged();
+      sessions.sendPrompt(id, 'what is this?', { images: ['/p/a.png', '/p/b b.png'], files: ['/p/doc.pdf'] });
+      vi.advanceTimersByTime(5000);
+      expect(pty.write.mock.calls.map(c => c[0])).toEqual([
+        '\x1b[200~"/p/a.png"\x1b[201~',
+        '\x1b[200~"/p/b b.png"\x1b[201~',
+        '\x1b[200~"/p/doc.pdf" what is this?\x1b[201~',
+        '\r',
+      ]);
+      pty.write.mockClear();
+      // A picture alone is a message too; a slash command with a file is pasted, not typed.
+      sessions.sendPrompt(id, '', { images: ['/p/a.png'] });
+      vi.advanceTimersByTime(5000);
+      expect(pty.write.mock.calls.map(c => c[0])).toEqual(['\x1b[200~"/p/a.png"\x1b[201~', '\r']);
+    });
+
     describe('chat transcript', () => {
       let dir, file, prevEnv;
       beforeEach(() => {

@@ -20,6 +20,7 @@ const { loadConfig, saveConfig, normalizeRemote } = require('./config');
 const remoteAccess = require('./remoteAccess');
 const push = require('./push');
 const accessLog = require('./accessLog');
+const crypto = require('crypto');
 const { listDir } = require('./fs');
 const { syncRepo, syncAllRepos, gitDiff, scanRepos } = require('./git');
 const { runUpdate, systemdUserUnit } = require('./update');
@@ -253,6 +254,32 @@ function broadcastConfig() {
   }
 }
 
+// Uploads from the page land in the SESSION's folder: pictures under
+// .claude-web-images (generic names), documents under .claude-web-files with
+// their real names (never overwriting). Both return the saved path.
+function saveImage(s, data, ext) {
+  const dir = path.join(s.cwd, '.claude-web-images');
+  fs.mkdirSync(dir, { recursive: true });
+  const clean = String(ext || 'png').replace(/[^a-z0-9]/gi, '') || 'png';
+  const file = path.join(dir, `paste-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.${clean}`);
+  fs.writeFileSync(file, Buffer.from(String(data).replace(/^data:[^,]+,/, ''), 'base64'));
+  return file;
+}
+
+function saveFile(s, rawName, data) {
+  const dir = path.join(s.cwd, '.claude-web-files');
+  fs.mkdirSync(dir, { recursive: true });
+  let name = path.basename(String(rawName || 'file')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+  if (!name) name = 'file';
+  let file = path.join(dir, name);
+  if (fs.existsSync(file)) { // avoid clobbering: name-<timestamp>.ext
+    const ext = path.extname(name);
+    file = path.join(dir, `${path.basename(name, ext)}-${Date.now()}${ext}`);
+  }
+  fs.writeFileSync(file, Buffer.from(String(data).replace(/^data:[^,]+,/, ''), 'base64'));
+  return file;
+}
+
 // ---- WebSocket: each connection is a subscriber to sessionManager --------
 wss.on('connection', (ws, req) => {
   // A remote page: log who, from where, and for how long (accessLog.js).
@@ -332,10 +359,26 @@ wss.on('connection', (ws, req) => {
         send({ type: 'accesslog', entries: accessLog.recent(100) });
         break;
 
-      case 'chatsend':
-        // A message from the chat box, typed into the real prompt.
-        sessions.sendPrompt(msg.id, String(msg.text || ''));
+      case 'chatsend': {
+        // A message from the chat box, typed into the real prompt, with any
+        // pictures and files it carries saved into the session's folder first.
+        const s = sessions.sessions.get(msg.id);
+        if (!s) break;
+        const images = [];
+        const files = [];
+        try {
+          for (const a of Array.isArray(msg.attachments) ? msg.attachments.slice(0, 20) : []) {
+            if (!a || typeof a.data !== 'string') continue;
+            if (/^image\/(png|jpeg|gif|webp)$/.test(String(a.type))) images.push(saveImage(s, a.data, String(a.type).split('/')[1]));
+            else files.push(saveFile(s, a.name, a.data));
+          }
+        } catch (err) {
+          send({ type: 'toast', text: `attach failed: ${err.message}` });
+          break;
+        }
+        sessions.sendPrompt(msg.id, String(msg.text || ''), { images, files });
         break;
+      }
 
       case 'resize':
         sessions.resize(msg.id, msg.cols, msg.rows);
@@ -611,14 +654,8 @@ wss.on('connection', (ws, req) => {
         const s = sessions.sessions.get(msg.id);
         if (!s) break;
         try {
-          const dir = path.join(s.cwd, '.claude-web-images');
-          fs.mkdirSync(dir, { recursive: true });
-          const ext = (msg.ext || 'png').replace(/[^a-z0-9]/gi, '');
-          const file = path.join(dir, `paste-${Date.now()}.${ext}`);
-          const b64 = String(msg.data).replace(/^data:[^,]+,/, '');
-          fs.writeFileSync(file, Buffer.from(b64, 'base64'));
-          // Inject the path (quoted) plus a trailing space.
-          sessions.input(msg.id, `"${file}" `);
+          // Pasted on its own, the path becomes a real image attachment.
+          sessions.pasteImage(msg.id, saveImage(s, msg.data, msg.ext));
         } catch (err) {
           send({ type: 'data', id: msg.id, data: `\r\n\x1b[31m[image save failed: ${err.message}]\x1b[0m\r\n` });
         }
@@ -631,18 +668,7 @@ wss.on('connection', (ws, req) => {
         const s = sessions.sessions.get(msg.id);
         if (!s) break;
         try {
-          const dir = path.join(s.cwd, '.claude-web-files');
-          fs.mkdirSync(dir, { recursive: true });
-          let name = path.basename(String(msg.name || 'file')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
-          if (!name) name = 'file';
-          let file = path.join(dir, name);
-          if (fs.existsSync(file)) { // avoid clobbering: name-<timestamp>.ext
-            const ext = path.extname(name);
-            file = path.join(dir, `${path.basename(name, ext)}-${Date.now()}${ext}`);
-          }
-          const b64 = String(msg.data).replace(/^data:[^,]+,/, '');
-          fs.writeFileSync(file, Buffer.from(b64, 'base64'));
-          sessions.input(msg.id, `"${file}" `);
+          sessions.input(msg.id, `"${saveFile(s, msg.name, msg.data)}" `);
         } catch (err) {
           send({ type: 'data', id: msg.id, data: `\r\n\x1b[31m[attach failed: ${err.message}]\x1b[0m\r\n` });
         }

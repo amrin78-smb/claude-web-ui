@@ -204,7 +204,9 @@ class ChatModel {
       if (row.isCompactSummary) this._put({ id: row.uuid, kind: 'notice', level: 'info', text: 'Earlier conversation summarized', ts });
       return;
     }
-    let text = textOf(content).replace(SYSTEM_REMINDER, '').trim();
+    // "[Image #1]" is where the CLI noted a pasted picture; the picture itself
+    // is shown, so the marker isn't.
+    let text = textOf(content).replace(SYSTEM_REMINDER, '').replace(/\[Image #\d+\]\s?/g, '').trim();
     const images = Array.isArray(content) ? this._images(content, 'paste') : [];
     if (!text && !images.length) return;
 

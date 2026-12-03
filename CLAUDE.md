@@ -210,7 +210,17 @@ is for whoever (human or Claude) is editing the code.
     Everything the chat does goes through the real pty: `chatsend` types the
     message as one bracketed paste (so newlines don't submit and a leading `?`
     is text) then Enter 150 ms later; `/…` and `!…` single lines are typed
-    plainly so the CLI treats them as commands. Dialog answers are keys:
+    plainly so the CLI treats them as commands. **Pictures** are pasted first,
+    each on its own as a quoted path in a bracketed paste: that is what a file
+    dropped on a terminal looks like, and the CLI turns it into a real image
+    attachment ("[Image #1]", an image block in the transcript). The same path
+    inside a longer paste is just text, and Claude then opens it with Read —
+    which is what the old `"path" ` typing did. Each gets 800 ms ("Pasting…")
+    before the next keystrokes. Spaces in the path are fine (verified). The
+    terminal view's image paste uses the same trick (`pasteImage`). In the
+    chat, attachments wait in the box (`incomingFiles` carries page-level
+    drops/pastes and the toolbar buttons to it) and travel with `chatsend`.
+    Dialog answers are keys:
     AskUserQuestion and permission dialogs take the option's number (verified
     against a real CLI), Esc denies. Not every dialog takes numbers (the trust
     dialog is arrow-driven), so plans and anything else get "Open terminal"

@@ -18,6 +18,8 @@ const { ChatLog, validTranscriptPath } = require('./chat');
 // How often live sessions' transcripts are checked for new rows. Bridge
 // events (a turn ending, a stream finishing) also trigger a read at once.
 const CHAT_POLL_MS = 400;
+// How long the CLI gets to load a pasted picture before the next keystrokes.
+const IMAGE_PASTE_MS = 800;
 
 // Scrollback cap per session (~256 KB). On overflow we trim from the front so
 // the most recent output is always retained.
@@ -545,13 +547,38 @@ class SessionManager extends EventEmitter {
   // the prompt box acts on. Slash commands and `!` shell lines are typed, so
   // the CLI treats them as the commands they are. Enter follows a beat later:
   // straight after a paste the CLI may still be taking it in.
-  sendPrompt(id, text) {
+  //
+  // Pictures go first, each pasted on its own as a quoted path: that is what
+  // a file dropped on a terminal looks like, and the CLI attaches it as a
+  // real image ("[Image #1]") for the model to see. Inside a longer paste the
+  // same path is only text, which Claude then has to open with Read. The CLI
+  // takes a moment to load each one ("Pasting…"), hence the gap. Other files
+  // are named by path in the message, for Claude to read.
+  sendPrompt(id, text, { images = [], files = [] } = {}) {
     const session = this.sessions.get(id);
-    if (!session || !session.pty || !text.trim()) return false;
-    const typed = /^[\/!]/.test(text) && !text.includes('\n');
-    this.input(id, typed ? text : '\x1b[200~' + text.replace(/\x1b/g, '') + '\x1b[201~');
-    setTimeout(() => this.input(id, '\r'), typed ? 60 : 150);
+    if (!session || !session.pty) return false;
+    const body = [...files.map(f => `"${f}"`), text].filter(t => t && t.trim()).join(' ');
+    if (!body.trim() && !images.length) return false;
+    const steps = images.map(f => ['\x1b[200~"' + f + '"\x1b[201~', IMAGE_PASTE_MS]);
+    const typed = !images.length && !files.length && /^[\/!]/.test(body) && !body.includes('\n');
+    if (body.trim()) {
+      steps.push([typed ? body : '\x1b[200~' + body.replace(/\x1b/g, '') + '\x1b[201~', typed ? 60 : 150]);
+    }
+    steps.push(['\r', 0]);
+    const run = (i) => {
+      if (i >= steps.length || session.pty == null) return;
+      const [data, wait] = steps[i];
+      this.input(id, data);
+      if (i + 1 < steps.length) setTimeout(() => run(i + 1), wait);
+    };
+    run(0);
     return true;
+  }
+
+  // A picture pasted into the terminal view: attach it as an image, as above,
+  // without submitting.
+  pasteImage(id, file) {
+    this.input(id, '\x1b[200~"' + file + '"\x1b[201~');
   }
 
   // Resize a session's pty.

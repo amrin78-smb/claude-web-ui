@@ -3,6 +3,7 @@
 import { writable, get } from 'svelte/store';
 import { conn } from '../lib/connection';
 import { activeId } from './sessions';
+import { toast } from './ui';
 
 export type PatchHunk = { oldStart: number; newStart: number; lines: string[] };
 export type ChatItem = {
@@ -95,15 +96,27 @@ conn.on((m) => {
       const cur = all[m.id] ?? { items: [], partial: '', loaded: false, available: true };
       return { ...all, [m.id]: { ...cur, partial: m.text || '', available: true } };
     });
+  } else if (m.type === 'toast') {
+    toast(String(m.text || ''));
   } else if (m.type === 'closed') {
     requested.delete(m.id);
     chats.update((all) => { const { [m.id]: _, ...rest } = all; return rest; });
   }
 });
 
-export function sendChat(id: string, text: string) {
-  conn.send({ type: 'chatsend', id, text });
+// A picture or file waiting in the message box, sent with the next message.
+export type Attachment = { id: string; name: string; type: string; data: string; preview?: string; size: number };
+
+export function sendChat(id: string, text: string, attachments: Attachment[] = []) {
+  conn.send({
+    type: 'chatsend', id, text,
+    attachments: attachments.map(({ name, type, data }) => ({ name, type, data })),
+  });
 }
+
+// Files dropped or pasted anywhere on the page while the chat view is up go
+// to the message box (ChatView picks them up), not straight into the prompt.
+export const incomingFiles = writable<File[]>([]);
 
 export function sendKeys(id: string, data: string) {
   conn.send({ type: 'input', id, data });

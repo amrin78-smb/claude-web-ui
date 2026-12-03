@@ -8,9 +8,8 @@
 -->
 <script lang="ts">
   import { tick, untrack } from 'svelte';
-  import { conn } from '../lib/connection';
   import { renderMarkdown, renderMarkdownLive } from '../lib/markdown';
-  import { chats, requestChat, sendChat, sendKeys, peekTerminal, viewMode, type ChatItem } from '../stores/chat';
+  import { chats, requestChat, sendChat, sendKeys, peekTerminal, viewMode, incomingFiles, type ChatItem, type Attachment } from '../stores/chat';
   import { activityOf, type Session } from '../stores/sessions';
   import { imageUrl, viewing } from '../stores/images';
   import { toast } from '../stores/ui';
@@ -78,8 +77,10 @@
 
   function send() {
     const t = text.trim();
-    if (!t || !live) return;
-    sendChat(session.id, t);
+    const files = pending[session.id] ?? [];
+    if ((!t && !files.length) || !live) return;
+    sendChat(session.id, t, files);
+    pending = { ...pending, [session.id]: [] };
     text = '';
     stuck = true;
     tick().then(() => { grow(); toBottom(true); });
@@ -100,8 +101,13 @@
     sendKeys(session.id, '\x1b');
   }
 
-  // ---- attachments: same pipeline as the toolbar; the path is typed into the prompt ----
+  // ---- attachments: held in the box, with thumbnails, until the message is
+  // sent; then pictures go in as real image attachments (see sendPrompt) ----
   let fileInput: HTMLInputElement;
+  const MAX_ATTACH = 25 * 1024 * 1024;
+  let pending = $state<Record<string, Attachment[]>>({});
+  const attachments = $derived(pending[session.id] ?? []);
+  const canSend = $derived(!!text.trim() || attachments.length > 0);
   function readAsBase64(file: Blob): Promise<string> {
     return new Promise((resolve) => {
       const r = new FileReader();
@@ -110,16 +116,33 @@
     });
   }
   async function attach(files: FileList | File[] | null) {
+    const id = session.id;
     for (const file of Array.from(files ?? [])) {
+      if (file.size > MAX_ATTACH) { toast(`${file.name} is too big to attach (25 MB max)`); continue; }
       const data = await readAsBase64(file);
-      if (file.type.startsWith('image/')) {
-        conn.send({ type: 'image', id: session.id, data, ext: file.type.split('/')[1] || 'png' });
-      } else {
-        conn.send({ type: 'file', id: session.id, name: file.name, data });
-      }
-      toast(`attached ${file.name || 'image'} — it goes with your next message`);
+      const isImage = /^image\/(png|jpeg|gif|webp)$/.test(file.type);
+      const a: Attachment = {
+        id: crypto.randomUUID(),
+        name: file.name || (isImage ? 'image' : 'file'),
+        type: file.type || 'application/octet-stream',
+        data,
+        preview: isImage ? data : undefined,
+        size: file.size,
+      };
+      pending = { ...pending, [id]: [...(pending[id] ?? []), a] };
     }
+    box?.focus();
   }
+  function unattach(aid: string) {
+    pending = { ...pending, [session.id]: attachments.filter((a) => a.id !== aid) };
+  }
+  // Dropped or pasted elsewhere on the page (App.svelte) while chat is showing.
+  $effect(() => {
+    const files = $incomingFiles;
+    if (!files.length) return;
+    incomingFiles.set([]);
+    attach(files);
+  });
   function onPaste(e: ClipboardEvent) {
     const files = Array.from(e.clipboardData?.items ?? []).filter((i) => i.kind === 'file').map((i) => i.getAsFile()).filter(Boolean) as File[];
     if (!files.length) return;
@@ -265,6 +288,16 @@
   {/if}
 
   <div class="composer">
+    {#if attachments.length}
+      <div class="attach-row">
+        {#each attachments as a (a.id)}
+          <div class="chip" class:pic={!!a.preview} title={a.name}>
+            {#if a.preview}<img src={a.preview} alt={a.name} />{:else}<Icon name="file" size={16} /><span class="fname">{a.name}</span>{/if}
+            <button class="x" onclick={() => unattach(a.id)} title="Remove" aria-label="Remove {a.name}"><Icon name="x" size={11} /></button>
+          </div>
+        {/each}
+      </div>
+    {/if}
     <div class="box" class:disabled={!live}>
       <button class="ghost icon" onclick={() => fileInput.click()} title="Attach a file or image" disabled={!live}><Icon name="paperclip" size={16} /></button>
       <textarea
@@ -277,10 +310,10 @@
         onpaste={onPaste}
         enterkeyhint={coarse ? 'enter' : 'send'}
       ></textarea>
-      {#if working && !text.trim()}
+      {#if working && !canSend}
         <button class="send stop" onclick={stop} title="Stop (Esc)"><Icon name="stop" size={14} /></button>
       {:else}
-        <button class="send" onclick={send} disabled={!text.trim() || !live} title="Send (Enter)"><Icon name="send" size={16} /></button>
+        <button class="send" onclick={send} disabled={!canSend || !live} title="Send (Enter)"><Icon name="send" size={16} /></button>
       {/if}
     </div>
     <input bind:this={fileInput} type="file" multiple class="hidden" onchange={(e) => { attach((e.currentTarget as HTMLInputElement).files); (e.currentTarget as HTMLInputElement).value = ''; }} />
@@ -409,5 +442,18 @@
   }
   .send:disabled { background: var(--panel-2); border-color: var(--border); color: var(--muted); }
   .send.stop { background: var(--text); border-color: var(--text); color: var(--bg); }
+  .attach-row { max-width: 820px; margin: 0 auto 6px; display: flex; gap: 8px; flex-wrap: wrap; }
+  .chip {
+    position: relative; display: flex; align-items: center; gap: 6px; height: 64px; padding: 0 26px 0 10px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; max-width: 220px;
+  }
+  .chip.pic { padding: 0; width: 64px; overflow: hidden; }
+  .chip img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .fname { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .x {
+    position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; padding: 0; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: color-mix(in srgb, var(--bg) 80%, transparent); border: 1px solid var(--border);
+  }
   .hidden { display: none; }
 </style>

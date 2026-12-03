@@ -120,7 +120,10 @@ not all of them at once.
   output or the diff; screenshots inline where they were taken; and the reply
   streaming in as Claude writes it. A message box at the bottom sends to the
   session (Enter sends, Shift+Enter is a new line; on a phone the ↑ button
-  sends), a ■ button stops Claude, and the 📎 attaches files. When Claude asks a
+  sends), a ■ button stops Claude, and the 📎 attaches files. Paste, drop or
+  pick a picture and it waits in the box as a thumbnail, then goes with your
+  message as a real image Claude can see (not a file path it has to open) —
+  in the terminal view too. When Claude asks a
   question, its options appear as buttons you can tap; a plan to review or
   anything else interactive gets an **Open terminal** button, and the view
   comes back to chat by itself once it's answered. Switch between **Chat** and
