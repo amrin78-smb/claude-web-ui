@@ -226,7 +226,13 @@ is for whoever (human or Claude) is editing the code.
     drops/pastes and the toolbar buttons to it) and travel with `chatsend`.
     Dialog answers are keys:
     AskUserQuestion and permission dialogs take the option's number (verified
-    against a real CLI), Esc denies. Not every dialog takes numbers (the trust
+    against a real CLI), Esc denies. Several questions in one call, or a
+    multiSelect one, are a tabbed dialog: a single-choice digit picks *and*
+    moves to the next question, multiSelect digits toggle boxes and Tab moves
+    on, and the final "Review your answers" step takes "1" (Submit answers).
+    The chat card collects every answer first and then types that sequence
+    (350 ms apart); without it such questions could only be answered in the
+    terminal. Not every dialog takes numbers (the trust
     dialog is arrow-driven), so plans and anything else get "Open terminal"
     (`peekTerminal`), which returns to chat when `waiting` clears. Note
     `classic.PermissionRequest` also fires for AskUserQuestion/ExitPlanMode

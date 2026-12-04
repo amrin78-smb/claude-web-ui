@@ -271,6 +271,42 @@
   let answered = $state('');
   $effect(() => { if (!waiting) answered = ''; });
   const question = $derived(waiting?.kind === 'question' && waiting.questions?.length === 1 && !waiting.questions[0].multiSelect ? waiting.questions[0] : null);
+  // Several questions, or a multiple-choice one: picked here, then sent as
+  // the keys the CLI's dialog takes (verified against a real CLI): a single
+  // choice is its digit (which moves to the next question), a multiple choice
+  // is a digit per box then Tab, and the Review step that follows takes "1"
+  // for "Submit answers".
+  const form = $derived(waiting?.kind === 'question' && !question && waiting.questions?.length ? waiting.questions : null);
+  let picks = $state<number[][]>([]);
+  // Reset only for a different question: the session object is replaced on
+  // every status update, which would otherwise clear choices mid-pick.
+  let formKey = '';
+  $effect(() => {
+    const key = form ? JSON.stringify(form) : '';
+    if (key !== formKey) { formKey = key; picks = (form ?? []).map(() => []); }
+  });
+  function pick(qi: number, oi: number, multi: boolean) {
+    if (answered) return;
+    const cur = picks[qi] ?? [];
+    picks[qi] = multi ? (cur.includes(oi) ? cur.filter((x) => x !== oi) : [...cur, oi]) : [oi];
+  }
+  const formReady = $derived(!!form && form.every((_, qi) => (picks[qi]?.length ?? 0) > 0));
+  async function submitForm() {
+    if (!form || !formReady || answered) return;
+    const keys: string[] = [];
+    form.forEach((q, qi) => {
+      const chosen = [...(picks[qi] ?? [])].sort((a, b) => a - b);
+      if (q.multiSelect) keys.push(...chosen.map((i) => String(i + 1)), '\t');
+      else keys.push(String(chosen[0] + 1));
+    });
+    keys.push('1');
+    answered = form.map((q, qi) => (picks[qi] ?? []).map((i) => q.options[i]?.label).join(', ')).join(' · ');
+    const id = session.id;
+    for (const k of keys) {
+      sendKeys(id, k);
+      await new Promise((r) => setTimeout(r, 350));
+    }
+  }
 
   // The dialogs take a number key for an option and Esc for "no".
   function answer(key: string, label: string) {
@@ -464,7 +500,7 @@
               <button class="primary" onclick={openTerminal}><Icon name="terminal" size={14} /> Review in terminal</button>
             </div>
           {:else}
-            <div class="ask-title">{question?.question || waiting.text || 'Claude has a question'}</div>
+            <div class="ask-title">{form && form.length > 1 ? `${agentName(session)} has ${form.length} questions` : question?.question || waiting.text || 'Claude has a question'}</div>
             {#if question}
               <div class="options">
                 {#each question.options as o, oi (oi)}
@@ -475,6 +511,26 @@
                 {/each}
               </div>
               <div class="ask-actions">
+                <button class="ghost" onclick={openTerminal}>Type another answer…</button>
+              </div>
+            {:else if form}
+              {#each form as q, qi (qi)}
+                <div class="fq">
+                  {#if form.length > 1 || q.question !== waiting.text}
+                    <div class="fq-title">{#if q.header}<span class="qchip">{q.header}</span>{/if} {q.question}{#if q.multiSelect}<span class="hint"> — pick any</span>{/if}</div>
+                  {/if}
+                  <div class="options">
+                    {#each q.options as o, oi (oi)}
+                      <button class="option" class:sel={picks[qi]?.includes(oi)} disabled={!!answered} onclick={() => pick(qi, oi, q.multiSelect)} aria-pressed={picks[qi]?.includes(oi) ?? false}>
+                        <span class="olabel"><span class="mark" class:square={q.multiSelect}>{#if picks[qi]?.includes(oi)}<Icon name="check" size={11} />{/if}</span>{o.label}</span>
+                        {#if o.description}<span class="odesc">{o.description}</span>{/if}
+                      </button>
+                    {/each}
+                  </div>
+                </div>
+              {/each}
+              <div class="ask-actions">
+                <button class="primary" disabled={!formReady || !!answered} onclick={submitForm}><Icon name="send" size={14} /> Submit answers</button>
                 <button class="ghost" onclick={openTerminal}>Type another answer…</button>
               </div>
             {:else}
@@ -639,6 +695,15 @@
   .olabel { font-weight: 600; font-size: 13.5px; }
   .odesc { font-size: 12px; color: var(--muted); }
   .ask-sent { margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .fq { margin-bottom: 4px; }
+  .fq-title { font-size: 13.5px; font-weight: 600; margin: 4px 0 8px; }
+  .fq-title .qchip { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); margin-right: 4px; }
+  .fq-title .hint { font-weight: 400; color: var(--muted); font-size: 12px; }
+  .option.sel { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  .olabel { display: inline-flex; align-items: center; gap: 8px; }
+  .mark { width: 15px; height: 15px; flex: none; border-radius: 50%; border: 1.5px solid var(--muted); display: inline-flex; align-items: center; justify-content: center; color: var(--accent); }
+  .mark.square { border-radius: 4px; }
+  .option.sel .mark { border-color: var(--accent); background: var(--accent); color: var(--bg); }
 
   .jump {
     position: absolute; right: 22px; bottom: 86px; width: 34px; height: 34px; border-radius: 50%;
