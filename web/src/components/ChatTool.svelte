@@ -7,6 +7,8 @@
   import type { ChatItem } from '../stores/chat';
   import { toolSummary, patchStats } from '../stores/chat';
   import { imageUrl, viewing } from '../stores/images';
+  import { downloadUrl, writtenFile } from '../stores/files';
+  import { sessions } from '../stores/sessions';
   import Icon from './Icon.svelte';
 
   let { item, sessionId }: { item: ChatItem; sessionId: string } = $props();
@@ -15,6 +17,9 @@
   const sum = $derived(toolSummary(item));
   const stats = $derived(patchStats(item.patch));
   const images = $derived(item.images ?? []);
+  // A file this call wrote: offer it for download once it's there.
+  const file = $derived(item.status === 'ok' ? writtenFile(item.name ?? '', item.input, $sessions.find((s) => s.id === sessionId)?.cwd) : null);
+  const fileName = $derived(file ? file.split(/[\\/]/).pop() : '');
 
   // What to show as the call's input when opened: the command for Bash, the
   // whole argument object for anything else (minus what the diff already shows).
@@ -34,6 +39,7 @@
 </script>
 
 <div class="tool" class:open class:error={item.status === 'error'}>
+  <div class="headrow">
   <button class="head" onclick={() => (open = !open)} aria-expanded={open}>
     <span class="state" class:running={item.status === 'running'} class:ok={item.status === 'ok'} class:err={item.status === 'error'}></span>
     <span class="verb">{sum.verb}</span>
@@ -42,6 +48,10 @@
     {#if images.length}<span class="pic"><Icon name="image" size={12} />{images.length > 1 ? images.length : ''}</span>{/if}
     <span class="chev"><Icon name="chevron-right" size={12} /></span>
   </button>
+  {#if file}
+    <a class="getfile" href={downloadUrl(sessionId, file)} download={fileName} title="Download {fileName}" aria-label="Download {fileName}"><Icon name="download" size={13} /></a>
+  {/if}
+  </div>
 
   {#if images.length && !open}
     <div class="thumbs">
@@ -89,6 +99,10 @@
     color: var(--muted); text-align: left; border-radius: 6px; min-width: 0;
   }
   .head:hover { background: var(--panel-2); color: var(--text); }
+  .headrow { display: flex; align-items: center; gap: 2px; min-width: 0; }
+  .headrow .head { flex: 1; min-width: 0; }
+  .getfile { flex: none; display: inline-flex; padding: 4px 6px; border-radius: 6px; color: var(--muted); }
+  .getfile:hover { color: var(--accent); background: var(--panel-2); }
   .state { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--muted); opacity: .6; }
   .state.ok { background: var(--ok); opacity: .9; }
   .state.err { background: var(--danger); opacity: 1; }

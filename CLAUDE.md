@@ -308,6 +308,20 @@ is for whoever (human or Claude) is editing the code.
     writes real-format rows exercises the whole path without an account; a
     real run needs `kimi` logged in (done with Kimi 2.9.0: chat, status,
     trust card, checkpoint, rewind and undo all verified).
+  - `files.js` — downloading from a session's folder, which is how a file
+    made on this machine reaches a phone or laptop over the tunnel.
+    `GET /api/sessions/:id/files?dir=` lists one level, `GET
+    /api/sessions/:id/download?path=` streams a file (attachment) or a folder
+    as a zip (yazl, streamed; skips symlinks, hidden entries and
+    node_modules/venv/__pycache__; 1 GB / 20k files cap). Confinement is on
+    the **real** path (realpath of the target vs. the session folder), so a
+    symlink can't lead out, and any hidden segment — in the real path *or*
+    the one asked for — is refused, which keeps `.env`/`.git` and, for a
+    session in the home folder, `~/.ssh`/`~/.config`/`~/.claude` out of reach.
+    No extra auth: remote requests already need Access, like every route.
+    Page side: `FilesPanel.svelte` (the side-panel slot shared with Diff and
+    Images) and a ⬇ on a chat tool line that wrote a file (`writtenFile()`
+    in stores/files.ts — only for paths the server will actually serve).
   - `remoteAccess.js` — remote use through a Cloudflare Tunnel + Access. The
     server still only listens on 127.0.0.1, but a tunnelled request is a
     loopback connection too, so "connected to 127.0.0.1" stopped meaning "came

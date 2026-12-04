@@ -4,6 +4,7 @@
   import { sessions, activeId, restartSession, syncSession } from '../stores/sessions';
   import { showSettings, showDashboard, showDiff, openFolderPicker, toast } from '../stores/ui';
   import { showImages, toggleImages, activeImages } from '../stores/images';
+  import { showFiles, toggleFiles } from '../stores/files';
   import { theme } from '../stores/theme';
   import { viewMode, peekTerminal, incomingFiles } from '../stores/chat';
   import { build } from '../stores/build';
@@ -124,6 +125,7 @@
     <button class="ghost labeled" onclick={() => showDashboard.update((v) => !v)} title="Session overview (Ctrl+Shift+O)"><Icon name="grid" size={14} /> Overview</button>
     <button class="ghost labeled" onclick={() => showDiff.update((v) => !v)} title="Toggle changes panel"><Icon name="git-branch" size={14} /> Diff</button>
     <button class="ghost labeled" class:on={$showImages} onclick={toggleImages} title="Screenshots and images from this session's tools"><Icon name="image" size={14} /> Images{#if $activeImages.length}&nbsp;<span class="n">{$activeImages.length}</span>{/if}</button>
+    <button class="ghost labeled" class:on={$showFiles} onclick={toggleFiles} disabled={!$activeId} title="Download files from this session's folder"><Icon name="download" size={14} /> Files</button>
     <button class="ghost labeled" onclick={pickFolder} disabled={!$activeId} title="Open folder"><Icon name="folder" size={14} /> Folder</button>
     <button class="ghost iconbtn" onclick={pasteImage} disabled={!$activeId} title="Paste image"><Icon name="image" size={14} /></button>
     <button class="ghost iconbtn" onclick={attachFile} disabled={!$activeId} title="Attach file"><Icon name="paperclip" size={14} /></button>

@@ -13,6 +13,8 @@
   import Dashboard from './components/Dashboard.svelte';
   import DiffPanel from './components/DiffPanel.svelte';
   import ImagePanel from './components/ImagePanel.svelte';
+  import FilesPanel from './components/FilesPanel.svelte';
+  import { showFiles } from './stores/files';
   import KeyBar from './components/KeyBar.svelte';
   import ImageViewer from './components/ImageViewer.svelte';
   import { showImages } from './stores/images';
@@ -174,6 +176,8 @@
         <div class="diff-wrap"><DiffPanel /></div>
       {:else if $showImages}
         <div class="diff-wrap"><ImagePanel /></div>
+      {:else if $showFiles}
+        <div class="diff-wrap"><FilesPanel /></div>
       {/if}
     </div>
     {#if !showChat}<KeyBar />{/if}
@@ -200,7 +204,9 @@
   @media (max-width: 760px) {
     .layout { grid-template-columns: 1fr; }
     .layout > :global(.sidebar) { display: none; }
-    .diff-wrap { position: absolute; inset: 0; z-index: 15; width: auto; min-width: 0; max-width: none; border-left: 0; }
+    /* .body .diff-wrap: outranks the desktop .diff-wrap rule further down,
+       which otherwise won and left the panel a 320px strip over the chat. */
+    .body .diff-wrap { position: absolute; inset: 0; z-index: 15; width: auto; min-width: 0; max-width: none; border-left: 0; }
     .body { position: relative; }
   }
   main { display: flex; flex-direction: column; min-width: 0; background: var(--bg); }

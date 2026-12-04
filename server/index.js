@@ -19,6 +19,7 @@ const bridge = require('./bridge');
 const { loadConfig, saveConfig, normalizeRemote } = require('./config');
 const remoteAccess = require('./remoteAccess');
 const push = require('./push');
+const files = require('./files');
 const accessLog = require('./accessLog');
 const { kimiStatus } = require('./kimi');
 const crypto = require('crypto');
@@ -139,6 +140,29 @@ app.get('/api/sessions/:id/images/:img', (req, res) => {
     'Cache-Control': 'private, max-age=86400, immutable',
   });
   res.end(img.bytes);
+});
+
+// ---- Files (files.js): browse a session's folder and download from it -----
+// The way a file Claude made reaches a phone or another machine. Confined to
+// the session's own folder, hidden files never served; remote requests pass
+// Access like every other route.
+function sessionCwd(id) {
+  const s = sessions.sessions.get(id);
+  return s ? s.cwd : null;
+}
+function fileError(res, err) {
+  const status = err instanceof files.FileError ? err.status : 500;
+  if (!res.headersSent) res.status(status).json({ error: status === 500 ? 'could not read that' : err.message });
+  else res.destroy();
+}
+app.get('/api/sessions/:id/files', (req, res) => {
+  try {
+    const { dir, entries, truncated } = files.listFiles(sessionCwd(req.params.id), String(req.query.dir || ''));
+    res.set('Cache-Control', 'no-store').json({ dir, entries, truncated });
+  } catch (err) { fileError(res, err); }
+});
+app.get('/api/sessions/:id/download', (req, res) => {
+  try { files.sendDownload(sessionCwd(req.params.id), String(req.query.path || ''), res); } catch (err) { fileError(res, err); }
 });
 
 // ---- Web Push (push.js): subscribe this device, and a test button ----------

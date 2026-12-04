@@ -154,6 +154,11 @@ not all of them at once.
   isn't rewound, so the message box is prefilled with a note telling Claude.
   The newest 60 per session are kept. Set `CLAUDE_WEB_UI_NO_CHECKPOINTS=1` to
   turn it off.
+- **Download files** — every file Claude writes gets a ⬇ button in the chat,
+  and **Files** in the top bar browses the session's folder: tap a file to
+  download it, or a folder's ⬇ to get it as a .zip. Works the same from your
+  phone through remote access. Only the session's own folder is reachable,
+  and hidden files (`.env`, `.git`, …) are never shared.
 - **Kimi Code too** — if Kimi Code is installed, **New session** offers
   *Run with: Claude Code / Kimi Code* (it remembers your last choice). A Kimi
   session runs `kimi` in the same terminal (started in its "Ask When Needed"
