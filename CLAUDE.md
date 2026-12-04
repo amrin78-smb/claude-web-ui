@@ -285,9 +285,25 @@ is for whoever (human or Claude) is editing the code.
     when its turn.start is *read* (≤0.4 s late), not before the turn, since
     nothing holds Kimi's turn. Tool args say `path` where Claude's say
     `file_path`; Kimi records no patch, so an Edit's diff is built from its
-    old/new strings. Testing: a stand-in `kimi` script under a temporary
-    `KIMI_CODE_HOME` that writes real-format rows exercises the whole path
-    without an account; a real run needs `kimi` logged in.
+    old/new strings.
+
+    The log's row types change between Kimi versions under the same
+    protocol number: 2.4 wrote `agent.turn.started/ended` and `llm.request`;
+    2.9 writes neither — the turn starts with `turn.prompt`, ends with
+    `turn.ended` (`reason: completed`), and the model is in `profile.bind` /
+    `usage.record` (`kimi-code/kimi-for-coding`). KimiModel reads both and
+    keeps one start/complete per turn (`inTurn`). If status, checkpoints or
+    the header go quiet after a Kimi update, dump a fresh wire.jsonl's row
+    types first. Kimi's first start in a folder asks "Trust this project?"
+    in the terminal; `_kimiTrust` watches the output for it and makes it a
+    `waiting: {kind:'trust'}` card (Enter accepts). It stops looking at the
+    first Enter or bare Esc — not any escape sequence, since the page's xterm
+    answers Kimi's terminal queries with those on attach.
+
+    Testing: a stand-in `kimi` script under a temporary `KIMI_CODE_HOME` that
+    writes real-format rows exercises the whole path without an account; a
+    real run needs `kimi` logged in (done with Kimi 2.9.0: chat, status,
+    trust card, checkpoint, rewind and undo all verified).
   - `remoteAccess.js` — remote use through a Cloudflare Tunnel + Access. The
     server still only listens on 127.0.0.1, but a tunnelled request is a
     loopback connection too, so "connected to 127.0.0.1" stopped meaning "came

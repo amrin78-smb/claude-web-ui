@@ -40,7 +40,8 @@ describe('KimiModel', () => {
     m.apply(loop({ type: 'content.part', uuid: 't', part: { type: 'text', text: 'Done here.' } }, 6));
     m.apply({ type: 'token_counting.measured', agentId: 'main', tokens: 14449, time: 7 });
     m.apply({ type: 'agent.turn.ended', turnId: 0, outcome: 'done', time: 8 });
-    m.apply({ type: 'agent.turn.ended', turnId: 1, outcome: 'cancelled', time: 9 });
+    m.apply({ type: 'agent.turn.started', turnId: 1, time: 9 });
+    m.apply({ type: 'agent.turn.ended', turnId: 1, outcome: 'cancelled', time: 10 });
     expect(m.flush().events).toEqual([
       { type: 'turn.start' },
       { type: 'model', model: 'k3.1-pro', effort: 'high' },
@@ -48,7 +49,35 @@ describe('KimiModel', () => {
       { type: 'answered' },
       { type: 'measure', context: { tokens: 14449 } },
       { type: 'turn.complete', reason: 'answer', answer: 'Done here.' },
-      { type: 'turn.complete', reason: 'aborted', answer: 'Done here.' },
+      { type: 'turn.start' },
+      { type: 'turn.complete', reason: 'aborted', answer: '' },
+    ]);
+  });
+
+  // Kimi 2.9 (still protocol 1.5) writes no agent.turn.* or llm.request rows:
+  // the prompt starts a turn, turn.ended ends it, the model is in profile.bind.
+  it('reads Kimi 2.9\'s turn and model rows', () => {
+    const m = new kimi.KimiModel(() => null);
+    m.apply({ type: 'profile.bind', agentId: 'main', modelAlias: 'kimi-code/kimi-for-coding', profileName: 'agent', thinkingEffort: 'max', time: 1 });
+    m.apply({ type: 'turn.prompt', agentId: 'main', input: [{ type: 'text', text: 'Edit notes' }], origin: { kind: 'user' }, time: 2 });
+    m.apply(loop({ type: 'step.begin', uuid: 's1', turnId: '0', step: 1 }, 3));
+    m.apply({ type: 'usage.record', agentId: 'main', model: 'kimi-code/kimi-for-coding', usage: { output: 211 }, time: 4 });
+    m.apply({ type: 'token_counting.measured', agentId: 'main', length: 2, tokens: 13078, time: 5 });
+    m.apply(loop({ type: 'content.part', uuid: 'x', turnId: '0', part: { type: 'text', text: 'done' } }, 6));
+    m.apply({ type: 'turn.ended', agentId: 'main', turnId: 0, reason: 'completed', durationMs: 4666, time: 7 });
+    m.apply({ type: 'turn.prompt', agentId: 'main', input: [{ type: 'text', text: 'Again' }], time: 8 });
+    m.apply({ type: 'turn.ended', agentId: 'main', turnId: 1, reason: 'cancelled', time: 9 });
+    const out = m.flush();
+    expect(out.events).toEqual([
+      { type: 'model', model: 'kimi-for-coding', effort: 'max' },
+      { type: 'turn.start' },
+      { type: 'measure', context: { tokens: 13078 } },
+      { type: 'turn.complete', reason: 'answer', answer: 'done' },
+      { type: 'turn.start' },
+      { type: 'turn.complete', reason: 'aborted', answer: '' },
+    ]);
+    expect(out.items.map(i => [i.kind, i.text])).toEqual([
+      ['user', 'Edit notes'], ['assistant', 'done'], ['notice', 'Worked for 5s'], ['user', 'Again'],
     ]);
   });
 });

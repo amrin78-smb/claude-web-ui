@@ -124,6 +124,8 @@ class KimiModel extends ChatModel {
     this.seen = 0;
     this.lastText = '';
     this.lastModel = '';
+    this.effort = '';
+    this.inTurn = false;
   }
 
   _id(prefix, row) {
@@ -138,21 +140,28 @@ class KimiModel extends ChatModel {
       case 'turn.prompt': {
         const text = textOfParts(row.input).trim();
         if (text) this._put({ id: this._id('p', row), kind: 'user', text: text.slice(0, 20000), images: [], ts });
+        // Kimi 2.9 writes no turn-start row of its own: the prompt is it.
+        this._start();
         return;
       }
       case 'context.append_loop_event':
         return this._loop(row.event || {}, ts);
-      case 'agent.turn.started':
-        this.lastText = '';
-        this.events.push({ type: 'turn.start' });
+      case 'agent.turn.started':        // older Kimi (protocol 1.5, 2.4)
+        this._start();
         return;
-      case 'agent.turn.ended': {
-        const aborted = row.outcome && row.outcome !== 'done';
-        this.events.push({ type: 'turn.complete', reason: aborted ? 'aborted' : 'answer', answer: this.lastText.slice(0, 400) });
+      case 'agent.turn.ended':
+        this._end(row.outcome && row.outcome !== 'done');
         return;
-      }
       case 'turn.ended':
         if (row.durationMs) this._put({ id: this._id('d', row), kind: 'notice', level: 'meta', text: `Worked for ${fmt(row.durationMs)}`, ts });
+        // Kimi 2.9's turn end: reason "completed", or how it stopped.
+        if (row.reason) this._end(!['completed', 'done'].includes(row.reason));
+        return;
+      case 'profile.bind':              // the session's model and thinking effort
+        this._model(row.modelAlias || row.model, row.thinkingEffort);
+        return;
+      case 'usage.record':              // the model a step actually used
+        this._model(row.model, this.effort);
         return;
       case 'interaction.request': {
         const r = row.request || {};
@@ -167,15 +176,9 @@ class KimiModel extends ChatModel {
       case 'interaction.resolved':
         this.events.push({ type: 'answered' });
         return;
-      case 'llm.request': {
-        const model = String(row.model || row.modelAlias || '');
-        const effort = row.thinkingEffort ? String(row.thinkingEffort) : '';
-        if (model && model + effort !== this.lastModel) {
-          this.lastModel = model + effort;
-          this.events.push({ type: 'model', model, effort });
-        }
+      case 'llm.request':               // older Kimi
+        this._model(row.model || row.modelAlias, row.thinkingEffort);
         return;
-      }
       case 'token_counting.measured':
         if (row.tokens) this.events.push({ type: 'measure', context: { tokens: row.tokens } });
         return;
@@ -188,6 +191,29 @@ class KimiModel extends ChatModel {
       default:
         return;
     }
+  }
+
+  // One turn.start / turn.complete per turn, whichever rows this Kimi writes
+  // (older ones wrote agent.turn.* as well as the prompt and turn.ended).
+  _start() {
+    if (this.inTurn) return;
+    this.inTurn = true;
+    this.lastText = '';
+    this.events.push({ type: 'turn.start' });
+  }
+  _end(aborted) {
+    if (!this.inTurn) return;
+    this.inTurn = false;
+    this.events.push({ type: 'turn.complete', reason: aborted ? 'aborted' : 'answer', answer: this.lastText.slice(0, 400) });
+  }
+  // "kimi-code/kimi-for-coding" -> "kimi-for-coding".
+  _model(model, effort) {
+    model = String(model || '').split('/').pop();
+    if (!model) return;
+    this.effort = effort ? String(effort) : (this.effort || '');
+    if (model + '|' + this.effort === this.lastModel) return;
+    this.lastModel = model + '|' + this.effort;
+    this.events.push({ type: 'model', model, effort: this.effort });
   }
 
   _loop(e, ts) {

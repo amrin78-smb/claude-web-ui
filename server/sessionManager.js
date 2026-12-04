@@ -44,7 +44,7 @@ const IDLE_MS = 1500;
 // "finished" notification preview.
 function lastLine(buffer) {
   // CSI codes, and OSC ones (titles, hyperlinks: ESC ] … BEL or ESC \\).
-  const clean = String(buffer || '').replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+  const clean = String(buffer || '').replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-9;?<>=]*[A-Za-z]/g, '');
   const lines = clean.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   const line = lines[lines.length - 1] || '';
   return line.length > 120 ? line.slice(0, 120) + '…' : line;
@@ -193,6 +193,20 @@ class SessionManager extends EventEmitter {
       // in it is this run's: its first read is live, not history to skip.
       s._liveFromStart = !!s._kimiSince;
       this.setTranscript(s, found.wire);
+    }
+  }
+
+  // Kimi's first start in a folder asks "Trust this project?" before anything
+  // else, in the terminal only. Surface it as a waiting card, or a chat-view
+  // user just sees a session that never answers. Only looked for until the
+  // first key is sent: the dialog only ever comes first.
+  _kimiTrust(s, d) {
+    s._kimiTail = (s._kimiTail + String(d).replace(/\x1b\[[0-9;?<>=]*[a-zA-Z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')).slice(-4000);
+    if (!s.waiting && /Trust this project\?/.test(s._kimiTail) && /Trust and continue/.test(s._kimiTail)) {
+      s.waiting = { kind: 'trust', text: 'Trust this folder?' };
+      s.activity = 'waiting';
+      this._setBusy(s, false);
+      this._emitSession(s);
     }
   }
 
@@ -548,6 +562,7 @@ class SessionManager extends EventEmitter {
       // Ignore late data from a pty that has since been replaced.
       if (session.pty !== thisPty) return;
       this._emitData(session, d);
+      if (session.agent === 'kimi' && !session._kimiTrustDone) this._kimiTrust(session, d);
     });
 
     thisPty.onExit(({ exitCode }) => {
@@ -594,6 +609,8 @@ class SessionManager extends EventEmitter {
         session._kimiSince = resume ? 0 : session._kimiSpawned;
         session._kimiLocked = false;
         session._kimiNextLook = 0;
+        session._kimiTrustDone = false;
+        session._kimiTail = '';
         if (!resume) { session.transcript = undefined; session.chat = null; }
         thisPty = kimi.spawnKimi(session.cwd, cols, rows, { resume });
       } else {
@@ -670,6 +687,18 @@ class SessionManager extends EventEmitter {
     const session = this.sessions.get(id);
     if (session && session.pty) {
       if (String(data).includes('\r')) session._sawInput = true;
+      // Enter (trust) or a bare Esc (exit). Not any escape sequence: the
+      // page's xterm answers Kimi's terminal queries with them on attach.
+      if (session.agent === 'kimi' && !session._kimiTrustDone && (String(data).includes('\r') || data === '\x1b')) {
+        // Answered, or a message sent without it ever asking: stop looking.
+        session._kimiTrustDone = true;
+        session._kimiTail = '';
+        if (session.waiting && session.waiting.kind === 'trust') {
+          session.waiting = null;
+          session.activity = 'idle';
+          this._emitSession(session);
+        }
+      }
       try { session.pty.write(data); } catch {}
     }
   }

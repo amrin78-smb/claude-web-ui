@@ -449,6 +449,14 @@
                 <button class="ghost" onclick={openTerminal}>More options…</button>
               {/if}
             </div>
+          {:else if waiting.kind === 'trust'}
+            <div class="ask-title"><Icon name="alert" size={14} /> {agentName(session)} asks whether to trust this folder</div>
+            <pre class="ask-detail">{session.cwd}</pre>
+            <div class="ask-actions">
+              <!-- Kimi's trust dialog is arrow-driven, with "Trust and continue" first: Enter picks it. -->
+              <button class="primary" disabled={!!answered} onclick={() => answer('\r', 'Trusted')}><Icon name="check" size={14} /> Trust and continue</button>
+              <button class="ghost" onclick={openTerminal}>Open terminal</button>
+            </div>
           {:else if waiting.kind === 'plan'}
             <div class="ask-title">Plan ready for review</div>
             {#if waiting.plan}<div class="ask-plan md">{@html renderMarkdown(waiting.plan)}</div>{/if}

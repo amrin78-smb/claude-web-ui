@@ -160,7 +160,9 @@ not all of them at once.
   mode: routine work runs, risky actions still ask), with a **Kimi** badge on
   its tab, and gets the chat view, live status, "finished"/"needs you"
   notifications, the task checklist and checkpoints — read from Kimi's own
-  session log. Kimi's approval prompts are answered in the terminal (the chat
+  session log. The first time Kimi opens a folder it asks whether to trust
+  it; the chat shows that as a card with a **Trust and continue** button.
+  Kimi's approval prompts are answered in the terminal (the chat
   shows them and opens it for you). Not for Kimi: the "/" menu, plan usage
   bars, and pictures as real image attachments (they're named as files).
 - **Real terminal** — the full Claude Code TUI, right in the browser.

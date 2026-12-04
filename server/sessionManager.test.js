@@ -103,6 +103,27 @@ describe('SessionManager', () => {
     expect(onData).toHaveBeenCalledWith({ id: wire.id, data: 'hello\r\n' });
   });
 
+  it('shows Kimi\'s first-start "Trust this project?" dialog as a waiting card', () => {
+    const pty = fakePty();
+    const kimi = require('./kimi');
+    vi.spyOn(kimi, 'spawnKimi').mockReturnValue(pty);
+    vi.spyOn(kimi, 'sessionsFor').mockReturnValue([]);
+    const wire = sessions.create(PROJ, 80, 24, 'kimi');
+    // Split across chunks and wrapped in colour codes, as a real redraw is.
+    pty._emitData('\x1b[1m  Trust this \x1b[0mproject?\r\n  /proj\r\n');
+    pty._emitData('  \x1b[36m\u276f Trust and continue\x1b[0m\r\n    Exit\r\n');
+    const s = sessions.sessions.get(wire.id);
+    expect(s.waiting).toEqual({ kind: 'trust', text: 'Trust this folder?' });
+    sessions.input(wire.id, '\x1b[?1;2c');      // xterm answering a query, not the user
+    expect(s.waiting).toEqual({ kind: 'trust', text: 'Trust this folder?' });
+    sessions.input(wire.id, '\r');
+    expect(pty.write).toHaveBeenCalledWith('\r');
+    expect(s.waiting).toBeNull();
+    // Answered once: the same words later (say, in a reply) don't bring it back.
+    pty._emitData('Trust this project? Trust and continue\r\n');
+    expect(s.waiting).toBeNull();
+  });
+
   it('marks the session stopped + resumable on pty exit, without deleting it', () => {
     const pty = fakePty();
     claude.spawnClaude.mockReturnValue(pty);
