@@ -101,6 +101,35 @@ describe('ChatModel', () => {
     expect(m.items.map(i => i.kind)).toEqual(['user']);
   });
 
+  // The usual mid-turn path (real rows, Claude Code 2.1.33x): no user row at
+  // all, just "absorbed" and a queued_command attachment with the prompt.
+  it('shows a message delivered into a running turn as the user\'s message', () => {
+    const { m } = model();
+    const at = '2026-12-03T15:37:09.730Z';
+    m.apply({ type: 'queue-operation', operation: 'enqueue', timestamp: at, content: 'Also check the usage bars' });
+    expect(m.flush().items).toMatchObject([{ kind: 'queued', text: 'Also check the usage bars' }]);
+    m.apply({ type: 'queue-operation', operation: 'remove', timestamp: at, content: 'Also check the usage bars', reason: 'absorbed_mid_turn', commandUuid: 'c1' });
+    m.apply({ type: 'attachment', uuid: 'att1', timestamp: at, attachment: { type: 'queued_command', prompt: 'Also check the usage bars', source_uuid: 'c1', commandMode: 'prompt', origin: { kind: 'human' } } });
+    m.flush();
+    expect(m.items.map(i => [i.kind, i.text])).toEqual([['user', 'Also check the usage bars']]);
+
+    // With a picture, the prompt is content blocks and the queue row has the marker.
+    m.apply({ type: 'queue-operation', operation: 'enqueue', timestamp: at, content: '[Image #1]Zoom bug on phone' });
+    m.apply({ type: 'queue-operation', operation: 'remove', timestamp: at, content: '[Image #1]Zoom bug on phone', reason: 'absorbed_mid_turn' });
+    m.apply({ type: 'attachment', uuid: 'att2', timestamp: at, attachment: { type: 'queued_command', prompt: [{ type: 'text', text: '[Image #1]Zoom bug on phone' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: PNG.toString('base64') } }], imagePasteIds: [1], commandMode: 'prompt' } });
+    m.flush();
+    expect(m.items.map(i => [i.kind, i.text, (i.images || []).length])).toEqual([['user', 'Also check the usage bars', 0], ['user', 'Zoom bug on phone', 1]]);
+
+    // A background task's report is queued and absorbed the same way: a notice, never "queued".
+    m.apply({ type: 'queue-operation', operation: 'enqueue', timestamp: at, content: '<task-notification><summary>Build finished</summary></task-notification>' });
+    expect(m.items.some(i => i.kind === 'queued')).toBe(false);
+    m.apply({ type: 'attachment', uuid: 'att3', timestamp: at, attachment: { type: 'queued_command', prompt: '<task-notification><summary>Build finished</summary></task-notification>', commandMode: 'task-notification' } });
+    expect(m.items[m.items.length - 1]).toMatchObject({ kind: 'notice', text: 'Build finished' });
+    // Other attachments are not conversation.
+    m.apply({ type: 'attachment', uuid: 'att4', timestamp: at, attachment: { type: 'edited_text_file', filename: '/x' } });
+    expect(m.items).toHaveLength(3);
+  });
+
   it('remembers the id TaskCreate gave a task, for the checklist', () => {
     const { m } = model();
     m.apply(assistant('a1', [{ type: 'tool_use', id: 't1', name: 'TaskCreate', input: { subject: 'Write tests', activeForm: 'Writing tests' } }]));

@@ -196,7 +196,11 @@ is for whoever (human or Claude) is editing the code.
     (`tool_result` blocks, structured extras in `toolUseResult`, e.g. Edit's
     `structuredPatch`); `isMeta`/`isSidechain` rows aren't conversation; slash
     commands and `!` lines are tagged text (`<command-name>`, `<bash-input>`,
-    …); prompts typed mid-turn are `queue-operation` rows. Pictures in the
+    …); prompts typed mid-turn are `queue-operation` rows. Those usually reach
+    the model *inside* the running turn: `remove` with reason
+    `absorbed_mid_turn`, then an `attachment` row (`type: queued_command`,
+    `prompt` = text or content blocks) and **no user row** — so that
+    attachment is the message (missing it made mid-turn messages vanish). Pictures in the
     transcript go into the same per-session image store as the bridge's, which
     dedupes by SHA-1, so one screenshot is one entry.
 

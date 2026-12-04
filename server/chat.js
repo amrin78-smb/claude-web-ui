@@ -108,6 +108,12 @@ function textOf(content) {
   return content.filter(b => b && b.type === 'text').map(b => b.text || '').join('\n');
 }
 
+// A queued prompt's text as its user row will show it (no "[Image #N]"
+// markers), so the two can be matched up.
+function queuedText(content) {
+  return textOf(content).replace(/\[Image #\d+\]\s?/g, '').trim();
+}
+
 // Edit/Write results carry a structured patch: hunks of ' '/'+'/'-' lines.
 function patchOf(r) {
   const hunks = r && Array.isArray(r.structuredPatch) ? r.structuredPatch : null;
@@ -174,6 +180,7 @@ class ChatModel {
       case 'assistant': return this._assistant(row, ts);
       case 'system': return this._system(row, ts);
       case 'queue-operation': return this._queue(row, ts);
+      case 'attachment': return this._attachment(row, ts);
       default: return;
     }
   }
@@ -297,12 +304,22 @@ class ChatModel {
   }
 
   // Prompts typed while Claude works wait in a queue; show them as pending
-  // until they reach the model (as a user row) or are taken back.
+  // until they reach the model or are taken back. They reach it one of two
+  // ways: 'dequeue' then an ordinary user row (sent after the turn), or —
+  // the usual case mid-turn — 'remove' with reason "absorbed_mid_turn" and
+  // then an `attachment` row of type queued_command carrying the prompt,
+  // with *no* user row at all. Treating that 'remove' as "taken back" made
+  // every message typed during a turn vanish from the chat.
   _queue(row, ts) {
-    const text = String(row.content || '').trim();
+    const text = queuedText(row.content);
     if (row.operation === 'enqueue' && text) {
+      // A background task's report is queued too; it's shown when it lands.
+      if (/^<task-notification>/.test(text)) return;
       const id = 'q:' + crypto.createHash('sha1').update(text + row.timestamp).digest('hex').slice(0, 16);
       this._put({ id, kind: 'queued', text: clip(text, 4000), ts });
+    } else if (row.operation === 'remove' && row.reason === 'absorbed_mid_turn') {
+      // Delivered into the running turn: the queued_command row that follows
+      // replaces the placeholder with the message itself.
     } else if (row.operation === 'remove' || row.operation === 'popAll') {
       // Taken back into the prompt box or dropped.
       for (const it of this.items.filter(i => i.kind === 'queued')) {
@@ -310,6 +327,15 @@ class ChatModel {
       }
     }
     // 'dequeue' is the prompt being sent: its user row removes the placeholder.
+  }
+
+  // A queued prompt delivered mid-turn. `prompt` is the text, or content
+  // blocks when it carried a picture; shown exactly as a user row would be.
+  _attachment(row, ts) {
+    const a = row.attachment;
+    if (!a || a.type !== 'queued_command' || !row.uuid) return;
+    if (typeof a.prompt !== 'string' && !Array.isArray(a.prompt)) return;
+    this._user({ uuid: row.uuid, message: { role: 'user', content: a.prompt } }, ts);
   }
 
   _dropQueued(text) {
