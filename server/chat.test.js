@@ -103,6 +103,42 @@ describe('ChatModel', () => {
 
   // The usual mid-turn path (real rows, Claude Code 2.1.33x): no user row at
   // all, just "absorbed" and a queued_command attachment with the prompt.
+  it('tracks work started in the background until its report arrives', () => {
+    const { m } = model();
+    const note = (task, tool, status, summary) => `<task-notification>\n<task-id>${task}</task-id>\n<tool-use-id>${tool}</tool-use-id>\n<output-file>/tmp/x/${task}.output</output-file>\n${status ? `<status>${status}</status>\n` : ''}<summary>${summary}</summary>\n</task-notification>`;
+    m.apply(assistant('a1', [{ type: 'tool_use', id: 'tu_agent', name: 'Agent', input: { description: 'Research Priority 4', prompt: 'long…', run_in_background: true } }]));
+    m.apply(assistant('a2', [{ type: 'tool_use', id: 'tu_bash', name: 'Bash', input: { command: 'sleep 99\nnext', run_in_background: true } }]));
+    m.apply(assistant('a3', [{ type: 'tool_use', id: 'tu_mon', name: 'Monitor', input: { description: 'Watch the build', command: 'x' } }]));
+    m.apply(assistant('a4', [{ type: 'tool_use', id: 'tu_fg', name: 'Agent', input: { description: 'Foreground', prompt: 'p' } }]));
+    m.apply(user('r1', [{ type: 'tool_result', tool_use_id: 'tu_agent', content: [{ type: 'text', text: 'Async agent launched successfully.' }] }],
+      { toolUseResult: { isAsync: true, status: 'async_launched', agentId: 'a787', description: 'Research Priority 4' } }));
+    m.apply(user('r2', [{ type: 'tool_result', tool_use_id: 'tu_bash', content: 'Command running in background with ID: b86' }],
+      { toolUseResult: { stdout: '', backgroundTaskId: 'b86' } }));
+    m.apply(user('r3', [{ type: 'tool_result', tool_use_id: 'tu_mon', content: 'Monitor started' }], { toolUseResult: { taskId: 'bmon', timeoutMs: 600000 } }));
+    const bg = (id) => m.byId.get(id).bg;
+    expect(bg('tu_agent')).toEqual({ id: 'a787', kind: 'agent', label: 'Research Priority 4', state: 'running' });
+    expect(bg('tu_bash')).toMatchObject({ id: 'b86', kind: 'shell', label: 'sleep 99', state: 'running' });
+    expect(bg('tu_mon')).toMatchObject({ id: 'bmon', kind: 'monitor', label: 'Watch the build' });
+    expect(bg('tu_fg')).toBeUndefined();
+
+    // Queued: the task is over even while its report waits for the turn.
+    m.apply({ type: 'queue-operation', operation: 'enqueue', timestamp: '2026-12-03T10:05:00Z', content: note('a787', 'tu_agent', 'completed', 'Agent "Research" finished') });
+    expect(bg('tu_agent')).toMatchObject({ state: 'completed', summary: 'Agent "Research" finished', endTs: Date.parse('2026-12-03T10:05:00Z') });
+    // Delivered as an attachment: a notice, and the task stays as it was.
+    m.apply({ type: 'attachment', uuid: 'n1', timestamp: '2026-12-03T10:05:01Z', attachment: { type: 'queued_command', commandMode: 'task-notification', prompt: note('a787', 'tu_agent', 'completed', 'Agent "Research" finished') } });
+    expect(m.byId.get('n1')).toMatchObject({ kind: 'notice', text: 'Agent "Research" finished' });
+    expect(bg('tu_agent').endTs).toBe(Date.parse('2026-12-03T10:05:00Z'));
+    // A Monitor's interim event has no status: still running. Found by task id too.
+    m.apply(user('n2', note('bmon', '', '', 'Build step 2')));
+    expect(bg('tu_mon').state).toBe('running');
+    m.apply(user('n3', note('bmon', 'unknown', 'failed', 'Build broke')));
+    expect(bg('tu_mon').state).toBe('failed');
+    // Stopped by Claude.
+    m.apply(assistant('a5', [{ type: 'tool_use', id: 'tu_stop', name: 'TaskStop', input: { task_id: 'b86' } }]));
+    m.apply(user('r5', [{ type: 'tool_result', tool_use_id: 'tu_stop', content: 'Successfully stopped task: b86' }]));
+    expect(bg('tu_bash').state).toBe('killed');
+  });
+
   it('shows a message delivered into a running turn as the user\'s message', () => {
     const { m } = model();
     const at = '2026-12-03T15:37:09.730Z';

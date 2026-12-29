@@ -12,6 +12,7 @@
   import {
     chats, requestChat, sendChat, sendKeys, peekTerminal, viewMode, incomingFiles,
     commands, requestCommands, isInteractiveCommand, taskList, TASK_TOOLS, modelLabel,
+    backgroundTasks, backgroundSummary,
     checkpoints, requestCheckpoints, previewRewind, rewindTo, rewindPreview, rewindResult,
     type ChatItem, type Attachment,
   } from '../stores/chat';
@@ -41,6 +42,33 @@
   let tasksOpen = $state(true);
   // A finished list folds itself away; a new one opens again.
   $effect(() => { tasksOpen = tasks.length > 0 && tasksDone < tasks.length; });
+
+  // ---- background work: subagents and backgrounded commands ----
+  const bgTasks = $derived(backgroundTasks(items, live, session.startedAt));
+  const bgRunning = $derived(bgTasks.filter((t) => t.state === 'running').length);
+  const bgSummary = $derived(backgroundSummary(bgTasks));
+  let bgOpen = $state(false);
+  // A clock for the running tasks' elapsed time, only while any run.
+  let now = $state(Date.now());
+  $effect(() => {
+    if (!bgRunning) return;
+    const t = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(t);
+  });
+  function elapsed(ms: number) {
+    const s = Math.max(0, Math.round(ms / 1000));
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    return m < 60 ? `${m}m ${s % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
+  }
+  const BG_KIND = { agent: 'Subagent', shell: 'Command', monitor: 'Monitor' } as const;
+  // Show the line in the chat that started it.
+  function showTask(id: string) {
+    const el = scroller?.querySelector(`[data-item="${CSS.escape(id)}"]`);
+    if (!el) return;
+    stuck = false;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
 
   // ---- checkpoints: rewind the files to before one of your messages ----
   $effect(() => { requestCheckpoints(session.id); });
@@ -444,7 +472,7 @@
         {:else if item.kind === 'assistant'}
           <div class="msg assistant md">{@html renderMarkdown(item.text ?? '')}</div>
         {:else if item.kind === 'tool'}
-          <div class="toolrow" class:first={!isTool(shown[i - 1] ?? item) || i === 0}>
+          <div class="toolrow" data-item={item.id} class:first={!isTool(shown[i - 1] ?? item) || i === 0}>
             <ChatTool {item} sessionId={session.id} />
           </div>
         {:else if item.kind === 'command'}
@@ -550,6 +578,34 @@
   {/if}
 
   <div class="composer">
+    {#if bgTasks.length}
+      <div class="bgw" class:open={bgOpen}>
+        {#if bgOpen}
+          <ul class="bglist">
+            {#each bgTasks as t (t.id)}
+              <li>
+                <button class="bgrow" onclick={() => showTask(t.id)} title="Show where it started">
+                  <span class="bgstate {t.state}">{#if t.state === 'completed'}<Icon name="check" size={10} />{:else if t.state !== 'running'}<Icon name="x" size={10} />{/if}</span>
+                  <span class="bgtext">
+                    <span class="bglabel">{t.label}</span>
+                    {#if t.summary && t.summary !== t.label}<span class="bgsum">{t.summary}</span>{/if}
+                  </span>
+                  <span class="bgmeta">
+                    {BG_KIND[t.kind]} ·
+                    {#if t.state === 'running'}{elapsed(now - t.ts)}{:else if t.endTs}{t.state === 'completed' ? '' : t.state + ' · '}{elapsed(t.endTs - t.ts)}{:else}{t.state}{/if}
+                  </span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        <button class="bgbar" onclick={() => (bgOpen = !bgOpen)} aria-expanded={bgOpen}>
+          {#if bgRunning}<span class="dots"><i></i><i></i><i></i></span>{:else}<Icon name="check" size={12} />{/if}
+          <span>{bgSummary}</span>
+          <span class="chev" class:open={bgOpen}><Icon name="chevron-right" size={12} /></span>
+        </button>
+      </div>
+    {/if}
     {#if undoBar}
       <div class="undo-bar">
         <span>Files rewound to before “{undoBar.prompt.slice(0, 60)}”.</span>
@@ -756,6 +812,35 @@
   .st.delete { color: var(--danger); }
   .st.recreate { color: var(--ok); }
   .rw-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .bgw { max-width: 820px; margin: 0 auto 6px; }
+  .bgw.open { border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+  .bgbar {
+    display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent;
+    padding: 4px 6px; font-size: 13px; color: var(--muted); text-align: left; border-radius: 8px;
+  }
+  .bgw.open .bgbar { padding: 7px 12px; border-top: 1px solid var(--border); border-radius: 0 0 10px 10px; }
+  .bgbar:hover { color: var(--text); }
+  .bgbar .chev { display: inline-flex; opacity: .6; transform: rotate(-90deg); transition: transform var(--dur-fast) var(--ease); }
+  .bgbar .chev.open { transform: rotate(90deg); }
+  .bglist { list-style: none; margin: 0; padding: 4px; max-height: 34vh; overflow-y: auto; }
+  .bgrow {
+    display: flex; align-items: flex-start; gap: 9px; width: 100%; border: 0; background: transparent;
+    padding: 6px 8px; border-radius: 6px; text-align: left; color: var(--text); font-size: 13px;
+  }
+  .bgrow:hover { background: var(--panel-2); }
+  .bgstate {
+    width: 14px; height: 14px; border-radius: 50%; flex: none; margin-top: 2px; display: inline-flex;
+    align-items: center; justify-content: center; border: 1.5px solid var(--muted); color: var(--bg);
+  }
+  .bgstate.running { border-color: var(--accent); border-top-color: transparent; animation: spin 1s linear infinite; }
+  .bgstate.completed { background: var(--ok); border-color: var(--ok); }
+  .bgstate.failed, .bgstate.killed, .bgstate.error { background: var(--danger); border-color: var(--danger); }
+  .bgstate.stopped, .bgstate.cancelled { background: var(--muted); }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .bgtext { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .bglabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bgsum { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; }
+  .bgmeta { flex: none; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; margin-top: 1px; }
   .undo-bar {
     max-width: 820px; margin: 0 auto 6px; display: flex; align-items: center; gap: 8px; font-size: 12.5px;
     background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 6px 8px 6px 12px;

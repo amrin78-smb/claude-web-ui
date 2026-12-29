@@ -14,10 +14,13 @@
  * Items (all carry `id`, `kind`, `ts`):
  *   user       { text, images }        what the person typed
  *   assistant  { text }                Claude's reply (markdown)
- *   tool       { name, input, status, output, images, patch }
+ *   tool       { name, input, status, output, images, patch, bg }
  *   command    { text, output }        a slash command / local command
  *   queued     { text }                typed while Claude was busy
  *   notice     { text, level }         compaction, recaps, errors, timings
+ * `bg` marks a call that started something in the background (an async
+ * Agent, a backgrounded Bash, a Monitor): { id, kind, label, state, summary,
+ * endTs }. It's `running` until the task-notification naming it arrives.
  * Tool output and inputs are clipped: this is a view, the transcript keeps
  * the whole thing.
  */
@@ -129,6 +132,35 @@ function patchOf(r) {
   return out;
 }
 
+// What a tool result says it started in the background, from its
+// toolUseResult: an async Agent ({isAsync, agentId}), a backgrounded Bash
+// ({backgroundTaskId}) or a Monitor ({taskId}). Null for anything else.
+function backgroundOf(name, input, r) {
+  if (!r || typeof r !== 'object') return null;
+  const i = input || {};
+  let id = null;
+  let kind = null;
+  if (r.isAsync && r.agentId) { id = r.agentId; kind = 'agent'; }
+  else if (r.backgroundTaskId) { id = r.backgroundTaskId; kind = 'shell'; }
+  else if (name === 'Monitor' && r.taskId) { id = r.taskId; kind = 'monitor'; }
+  if (!id) return null;
+  const label = String(r.description || i.description || i.command || i.prompt || kind).split('\n')[0];
+  return { id: String(id), kind, label: clip(label, 160), state: 'running' };
+}
+
+// A finished background task reports with a <task-notification>: which task,
+// how it ended. A Monitor's interim events carry no <status> (still running).
+const ENDED = new Set(['completed', 'failed', 'killed', 'stopped', 'error', 'cancelled']);
+function parseTaskNote(text) {
+  if (!/^\s*<task-notification>/.test(text)) return null;
+  return {
+    taskId: tagText(text, 'task-id'),
+    toolUseId: tagText(text, 'tool-use-id'),
+    status: tagText(text, 'status'),
+    summary: tagText(text, 'summary'),
+  };
+}
+
 /* Turns transcript rows into items. Holds the items and the tool-call index,
  * and reports what changed per batch of rows. `addImage(img, tool)` stores a
  * picture and returns its id (sessionManager's store, shared with the Images
@@ -206,7 +238,13 @@ class ChatModel {
         // TaskCreate's result names the task's id, which later TaskUpdates use.
         const task = row.toolUseResult && row.toolUseResult.task;
         if (task && (typeof task.id === 'string' || typeof task.id === 'number')) item.taskId = String(task.id);
+        const bg = !b.is_error && !item.bg && backgroundOf(tool, item.input, row.toolUseResult);
+        if (bg) item.bg = bg;
         this._put(item);
+        // Stopping a background task ends it, whether or not its own report follows.
+        if (tool === 'TaskStop' && !b.is_error && item.input && item.input.task_id) {
+          this._endTask({ taskId: String(item.input.task_id), status: 'killed' }, ts);
+        }
       }
       return;
     }
@@ -235,8 +273,10 @@ class ChatModel {
       const err = tagText(text, 'bash-stderr');
       return this._attachOutput(row.uuid, [bashOut, err].filter(Boolean).join('\n'), ts);
     }
-    if (/^<task-notification>/.test(text)) {
-      const summary = tagText(text, 'summary') || 'A background task finished';
+    const note = parseTaskNote(text);
+    if (note) {
+      this._endTask(note, ts);
+      const summary = note.summary || 'A background task finished';
       return this._put({ id: row.uuid, kind: 'notice', level: 'info', text: summary, ts });
     }
     // A queued prompt reaching the model replaces its "queued" placeholder.
@@ -313,8 +353,10 @@ class ChatModel {
   _queue(row, ts) {
     const text = queuedText(row.content);
     if (row.operation === 'enqueue' && text) {
-      // A background task's report is queued too; it's shown when it lands.
-      if (/^<task-notification>/.test(text)) return;
+      // A background task's report is queued too; it's shown when it lands,
+      // but the task has ended now — it may sit in the queue for a whole turn.
+      const note = parseTaskNote(text);
+      if (note) return this._endTask(note, ts);
       const id = 'q:' + crypto.createHash('sha1').update(text + row.timestamp).digest('hex').slice(0, 16);
       this._put({ id, kind: 'queued', text: clip(text, 4000), ts });
     } else if (row.operation === 'remove' && row.reason === 'absorbed_mid_turn') {
@@ -336,6 +378,15 @@ class ChatModel {
     if (!a || a.type !== 'queued_command' || !row.uuid) return;
     if (typeof a.prompt !== 'string' && !Array.isArray(a.prompt)) return;
     this._user({ uuid: row.uuid, message: { role: 'user', content: a.prompt } }, ts);
+  }
+
+  // Mark the call that started a background task as ended.
+  _endTask(note, ts) {
+    if (!note || !ENDED.has(String(note.status || '').toLowerCase())) return;
+    let item = note.toolUseId ? this.byId.get(note.toolUseId) : null;
+    if (!item || !item.bg) item = this.items.find(i => i.bg && i.bg.id === note.taskId);
+    if (!item || !item.bg || item.bg.state !== 'running') return;
+    this._put({ ...item, bg: { ...item.bg, state: String(note.status).toLowerCase(), summary: note.summary ? clip(note.summary, 300) : undefined, endTs: ts } });
   }
 
   _dropQueued(text) {

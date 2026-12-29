@@ -126,6 +126,9 @@ class SessionManager extends EventEmitter {
       chat: !!s.transcript,
       agent: s.agent || 'claude',
       model: s.model || null, effort: s.effort || null,
+      // When this process started: background tasks launched before it died
+      // with the previous one, whatever the transcript last said about them.
+      startedAt: s.startedAt || null,
     };
   }
 
@@ -599,6 +602,7 @@ class SessionManager extends EventEmitter {
     Object.assign(session, blankBridge());
     session.resumable = false;
     session.status = 'starting';
+    session.startedAt = Date.now();
     this._emitSession(session);
 
     let thisPty;

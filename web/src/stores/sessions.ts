@@ -27,6 +27,8 @@ export type Session = {
   // Reported by the bridge mod inside the session's Claude process; null (or
   // absent, from an older server) until it reports, and on a CLI without mods.
   bridged?: boolean;
+  // When the session's current process started (ms), null if never run here.
+  startedAt?: number | null;
   activity?: 'working' | 'waiting' | 'idle' | null;
   waiting?: {
     kind: 'question' | 'plan' | 'permission' | 'trust';

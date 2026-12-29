@@ -257,6 +257,21 @@ is for whoever (human or Claude) is editing the code.
     switched the account default; `/model default` interactively put it back.
     Never send `/model` or `/effort` from tests.
 
+    **Background work** (the "1 subagent working · 4 finished" bar above the
+    message box): a tool result's `toolUseResult` says the call started
+    something — `{isAsync, agentId}` for an async Agent, `backgroundTaskId`
+    for a backgrounded Bash, `taskId` for Monitor — and chat.js puts `bg:
+    {id, kind, label, state}` on that tool item. It ends with the
+    `<task-notification>` naming it (`<tool-use-id>`, `<task-id>`,
+    `<status>`, `<summary>`), which arrives as a queue `enqueue` (the task is
+    over even while the report waits for the turn), then a queued_command
+    attachment or a user row; a Monitor's interim events carry no `<status>`.
+    A successful TaskStop also ends it. The page (`backgroundTasks()`) only
+    lists work from the current process (`session.startedAt`, set in
+    `_spawn`) and calls anything still "running" from a dead process
+    stopped — the transcript never says those ended. Foreground Agent calls
+    count too, while their result is outstanding.
+
     The task checklist is derived on the page from the tool calls already in
     the chat (`taskList()`): TaskCreate/TaskUpdate (TaskCreate's id comes from
     `toolUseResult.task.id`, which chat.js keeps as `taskId`) or the older

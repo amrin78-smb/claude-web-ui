@@ -14,11 +14,17 @@
   let { item, sessionId }: { item: ChatItem; sessionId: string } = $props();
 
   let open = $state(false);
-  const sum = $derived(toolSummary(item));
+  const session = $derived($sessions.find((s) => s.id === sessionId));
+  // Started something in the background that is still going (only from this
+  // session's live process: older ones ended with the process that ran them).
+  const bgRunning = $derived(
+    item.bg?.state === 'running' && !!session && session.status !== 'stopped' && !!session.startedAt && item.ts >= session.startedAt - 5000,
+  );
+  const sum = $derived(toolSummary(item, bgRunning));
   const stats = $derived(patchStats(item.patch));
   const images = $derived(item.images ?? []);
   // A file this call wrote: offer it for download once it's there.
-  const file = $derived(item.status === 'ok' ? writtenFile(item.name ?? '', item.input, $sessions.find((s) => s.id === sessionId)?.cwd) : null);
+  const file = $derived(item.status === 'ok' ? writtenFile(item.name ?? '', item.input, session?.cwd) : null);
   const fileName = $derived(file ? file.split(/[\\/]/).pop() : '');
 
   // What to show as the call's input when opened: the command for Bash, the
@@ -41,7 +47,7 @@
 <div class="tool" class:open class:error={item.status === 'error'}>
   <div class="headrow">
   <button class="head" onclick={() => (open = !open)} aria-expanded={open}>
-    <span class="state" class:running={item.status === 'running'} class:ok={item.status === 'ok'} class:err={item.status === 'error'}></span>
+    <span class="state" class:running={item.status === 'running' || bgRunning} class:ok={item.status === 'ok' && !bgRunning} class:err={item.status === 'error'}></span>
     <span class="verb">{sum.verb}</span>
     {#if sum.subject}<span class="subject" class:mono={sum.mono}>{sum.subject}</span>{/if}
     {#if stats}<span class="stats"><span class="a">+{stats.add}</span> <span class="d">−{stats.del}</span></span>{/if}

@@ -19,6 +19,8 @@ export type ChatItem = {
   output?: string;
   patch?: PatchHunk[];
   taskId?: string;
+  // a call that started a background task (server/chat.js backgroundOf)
+  bg?: { id: string; kind: 'agent' | 'shell' | 'monitor'; label: string; state: string; summary?: string; endTs?: number };
   // notice
   level?: 'info' | 'meta' | 'recap' | 'error';
 };
@@ -139,9 +141,11 @@ function baseName(p: unknown): string {
 }
 
 // [verb, subject] for one tool call: "Ran" + the command, "Edited" + a file.
-export function toolSummary(item: ChatItem): { verb: string; subject: string; mono: boolean } {
+// `bgRunning`: the call returned at once but what it started (a background
+// agent or command) is still going, so it reads as running.
+export function toolSummary(item: ChatItem, bgRunning = false): { verb: string; subject: string; mono: boolean } {
   const i = item.input ?? {};
-  const running = item.status === 'running';
+  const running = item.status === 'running' || bgRunning;
   const v = (done: string, doing: string) => (running ? doing : done);
   const name = item.name ?? '';
   switch (name) {
@@ -274,3 +278,54 @@ conn.on((m) => {
   else if (m.type === 'rewindpreview') rewindPreview.set({ id: m.id, seq: m.seq, files: m.files || [], error: m.error });
   else if (m.type === 'rewound') rewindResult.set(m);
 });
+
+// ---- background work: subagents and backgrounded commands ----
+
+export type BgTask = {
+  id: string;
+  kind: 'agent' | 'shell' | 'monitor';
+  label: string;
+  // running, or how it ended (completed/failed/killed/...); 'stopped' when its
+  // session process went away before it reported.
+  state: string;
+  summary?: string;
+  ts: number;
+  endTs?: number;
+};
+
+const AGENT_TOOLS = new Set(['Agent', 'Task']);
+
+// What this session's current process started in the background (and the
+// subagents it runs in the foreground), newest last. Only work since the
+// process started: earlier tasks died with the process that ran them.
+export function backgroundTasks(items: ChatItem[], live: boolean, startedAt?: number | null): BgTask[] {
+  if (!startedAt) return [];
+  const since = startedAt - 5000;
+  const out: BgTask[] = [];
+  for (const it of items) {
+    if (it.kind !== 'tool' || it.ts < since) continue;
+    if (it.bg) {
+      const state = it.bg.state === 'running' && !live ? 'stopped' : it.bg.state;
+      out.push({ id: it.id, kind: it.bg.kind, label: it.bg.label, state, summary: it.bg.summary, ts: it.ts, endTs: it.bg.endTs });
+    } else if (it.name && AGENT_TOOLS.has(it.name)) {
+      // A foreground subagent: working until its result row lands.
+      const i = it.input ?? {};
+      const state = it.status === 'running' ? (live ? 'running' : 'stopped') : it.status === 'error' ? 'failed' : 'completed';
+      out.push({ id: it.id, kind: 'agent', label: String(i.description || i.prompt || 'Subagent').split('\n')[0].slice(0, 160), state, ts: it.ts });
+    }
+  }
+  return out;
+}
+
+// "1 subagent working · 4 finished"
+export function backgroundSummary(tasks: BgTask[]): string {
+  const run = tasks.filter((t) => t.state === 'running');
+  const agents = run.filter((t) => t.kind === 'agent').length;
+  const others = run.length - agents;
+  const done = tasks.length - run.length;
+  const parts: string[] = [];
+  if (agents) parts.push(`${agents} subagent${agents > 1 ? 's' : ''} working`);
+  if (others) parts.push(`${others} background task${others > 1 ? 's' : ''} running`);
+  if (done) parts.push(`${done} finished`);
+  return parts.join(' · ');
+}

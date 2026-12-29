@@ -129,7 +129,10 @@ not all of them at once.
   for it. A slim bar on top shows the model, effort, how full the context is
   and the cost, with **Compact** and **Clear** buttons. When Claude keeps a
   task list, it shows as a checklist pinned at the top of the chat instead of
-  a line per update. When Claude asks a
+  a line per update. Work Claude runs in the background — subagents,
+  background commands, monitors — shows above the message box as
+  "1 subagent working · 4 finished"; tap it for the list, with how long each
+  has run and what it reported. When Claude asks a
   question, its options appear as buttons you can tap; a plan to review or
   anything else interactive gets an **Open terminal** button, and the view
   comes back to chat by itself once it's answered. Switch between **Chat** and
