@@ -3,6 +3,7 @@
   import { config, saveConfig, type SyncRepo } from '../stores/config';
   import { theme, fontSize, type Theme } from '../stores/theme';
   import { showSettings, toast } from '../stores/ui';
+  import { build } from '../stores/build';
   import { notificationsEnabled, soundEnabled, requestNotifications } from '../lib/notify';
   import { pushState, enablePush, disablePush, testPush } from '../lib/push';
   import { conn, type ConnStatus } from '../lib/connection';
@@ -501,6 +502,27 @@
 
   // Requesting the OS permission is async and may be denied — reflect the
   // resulting store value rather than assuming the checkbox click succeeded.
+  // ---- tabs: the sections grouped, one group shown at a time ----
+  // Every section stays mounted (only hidden), so an edit on one tab is still
+  // there when Save is pressed from another.
+  type TabId = 'general' | 'repos' | 'remote' | 'backup' | 'app';
+  const TABS: { id: TabId; label: string; icon: string }[] = [
+    { id: 'general', label: 'General', icon: 'settings' },
+    { id: 'repos', label: 'Repos', icon: 'git-branch' },
+    { id: 'remote', label: 'Remote access', icon: 'globe' },
+    { id: 'backup', label: 'Backup', icon: 'download' },
+    { id: 'app', label: 'App', icon: 'refresh' },
+  ];
+  function lastTab(): TabId {
+    try {
+      const t = localStorage.getItem('settingsTab');
+      if (TABS.some((x) => x.id === t)) return t as TabId;
+    } catch {}
+    return 'general';
+  }
+  let tab = $state<TabId>(lastTab());
+  $effect(() => { try { localStorage.setItem('settingsTab', tab); } catch {} });
+
   async function onNotifToggle(e: Event) {
     const checked = (e.currentTarget as HTMLInputElement).checked;
     if (checked) await requestNotifications();
@@ -510,11 +532,19 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
 <div class="overlay" onclick={backdrop}>
-  <div class="modal">
+  <div class="modal settings-modal">
     <h3>Settings</h3>
 
-    <div class="form-body">
-      <section>
+    <div class="settings-main">
+    <div class="stabs" role="tablist" aria-label="Settings sections">
+      {#each TABS as t (t.id)}
+        <button type="button" role="tab" class="stab" class:on={tab === t.id} aria-selected={tab === t.id} onclick={() => (tab = t.id)}>
+          <Icon name={t.icon} size={14} /> {t.label}
+        </button>
+      {/each}
+    </div>
+    <div class="form-body" role="tabpanel">
+      <section class:off={tab !== 'repos'}>
         <div class="eyebrow">GitHub sync</div>
 
         <div class="field">
@@ -548,7 +578,7 @@
         </div>
       </section>
 
-      <section>
+      <section class:off={tab !== 'repos'}>
         <div class="eyebrow">Workspace repos</div>
         <div class="hint">
           Clone/pull a fixed list of repos into their own folders under one root — for
@@ -648,7 +678,7 @@
         </div>
       </section>
 
-      <section>
+      <section class:off={tab !== 'general'}>
         <div class="eyebrow">Appearance</div>
 
         <div class="field">
@@ -683,7 +713,7 @@
         </div>
       </section>
 
-      <section>
+      <section class:off={tab !== 'general'}>
         <div class="eyebrow">Notifications</div>
 
         <div class="field">
@@ -727,7 +757,7 @@
         </div>
       </section>
 
-      <section>
+      <section class:off={tab !== 'general'}>
         <div class="eyebrow">Sessions</div>
 
         <div class="field">
@@ -744,7 +774,7 @@
         </div>
       </section>
 
-      <section>
+      <section class:off={tab !== 'remote'}>
         <div class="eyebrow">Remote access</div>
         <div class="hint">
           Use this app from another computer or your phone through a Cloudflare Tunnel, with
@@ -815,7 +845,7 @@
         </div>
       </section>
 
-      <section>
+      <section class:off={tab !== 'backup'}>
         <div class="eyebrow">Backup &amp; restore</div>
 
         <div class="field btn-row">
@@ -833,7 +863,7 @@
         </div>
       </section>
 
-      <section>
+      <section class:off={tab !== 'app'}>
         <div class="eyebrow">App</div>
 
         <div class="field">
@@ -844,7 +874,13 @@
             Pulls the latest code, reinstalls dependencies, rebuilds, and restarts the server.
           </div>
         </div>
+        {#if $build.version}
+          <div class="hint">
+            Version {$build.version}{$build.mode === 'dev' ? ', running from a git checkout' : ', installed build'}.
+          </div>
+        {/if}
       </section>
+    </div>
     </div>
 
     <div class="modal-actions">
@@ -1199,9 +1235,37 @@
     gap: 12px;
   }
 
-  section:not(:first-child) {
+  section.off { display: none; }
+  /* A divider between the sections of one tab. */
+  section:not(.off) ~ section:not(.off) {
     padding-top: 18px;
     border-top: 1px solid var(--border);
+  }
+
+  /* Fixed size, so switching tabs doesn't resize the window. */
+  .settings-modal { width: min(860px, 94vw); height: min(680px, 86vh); max-height: none; }
+  .settings-main { flex: 1; min-height: 0; display: flex; }
+  .settings-main .form-body { flex: 1; min-width: 0; }
+  .stabs {
+    flex: none; width: 180px; display: flex; flex-direction: column; gap: 2px;
+    padding: 12px 8px; border-right: 1px solid var(--border); overflow-y: auto;
+  }
+  .stab {
+    display: flex; align-items: center; gap: 9px; width: 100%; text-align: left;
+    border: 0; background: transparent; color: var(--muted); padding: 8px 10px; border-radius: 7px; font-size: 13px;
+  }
+  .stab:hover { background: var(--panel-2); color: var(--text); }
+  .stab.on { background: var(--panel-2); color: var(--text); font-weight: 600; box-shadow: inset 2px 0 0 var(--accent); }
+  /* Phone: the tabs become a row across the top that scrolls sideways. */
+  @media (max-width: 760px) {
+    .settings-modal { width: 100vw; height: 100dvh; border-radius: 0; }
+    .settings-main { flex-direction: column; }
+    .stabs {
+      width: auto; flex-direction: row; padding: 8px; gap: 4px; overflow-x: auto; overflow-y: hidden;
+      border-right: 0; border-bottom: 1px solid var(--border); scrollbar-width: none;
+    }
+    .stab { width: auto; flex: none; white-space: nowrap; padding: 7px 12px; }
+    .stab.on { box-shadow: inset 0 -2px 0 var(--accent); }
   }
 
   .field {

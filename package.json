@@ -1,6 +1,6 @@
 {
   "name": "claude-web-ui",
-  "version": "2.18.1",
+  "version": "2.19.0",
   "private": true,
   "description": "Local web app that runs Claude Code in your browser",
   "main": "server/index.js",
