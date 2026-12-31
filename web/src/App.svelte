@@ -146,7 +146,8 @@
   <main>
     <ClaudeMissing />
     <TopBar />
-    <Tabs />
+    <!-- Phones only: on a desktop the sidebar lists the same sessions. -->
+    <div class="phone-tabs"><Tabs /></div>
     <div class="body">
       <div class="stage">
         {#if $sessions.length === 0}
@@ -199,9 +200,12 @@
   /* dvh, not vh: on a phone 100vh includes the area under the browser's own
      toolbar, which pushes the key bar off screen. */
   .layout { display: grid; grid-template-columns: auto 1fr; height: 100vh; height: 100dvh; }
-  /* Phone width: the session tabs already list every session, so the sidebar
-     goes, and a side panel takes the whole width instead of a third of it. */
+  /* Phone width: the session tabs list every session, so the sidebar goes, and a side panel takes the whole width instead of a third of it. */
+  /* The tab strip repeats the sidebar, so it only shows where the sidebar
+     doesn't (phone width); its +, overview and × are in the sidebar/top bar. */
+  .phone-tabs { display: none; }
   @media (max-width: 760px) {
+    .phone-tabs { display: block; flex: none; }
     .layout { grid-template-columns: 1fr; }
     .layout > :global(.sidebar) { display: none; }
     /* .body .diff-wrap: outranks the desktop .diff-wrap rule further down,
